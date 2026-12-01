@@ -434,7 +434,13 @@ def test_squad_chip_suppresses_incompatible_hit_list():
         "source_gameweek": 4,
         "current_free_transfers": 1,
         "free_transfers": 1,
-        "transfers": {"should_take_hits": True, "transfers": [{"player_out": {"name": "Out"}, "player_in": {"name": "In"}, "gain": 8}]},
+        "transfers": {
+            "should_take_hits": True,
+            "transfers": [{"player_out": {"name": "Out"}, "player_in": {"name": "In"}, "gain": 8}],
+            "hit_count": 1,
+            "hit_cost": 4,
+            "net_gain": 4,
+        },
         "captain": {"name": "Old captain"},
         "vice_captain": {"name": "Old vice"},
         "chips": {
@@ -446,7 +452,40 @@ def test_squad_chip_suppresses_incompatible_hit_list():
 
     assert "USE WC; do not apply the separate hit list" in message
     assert "Out -> In" not in message
+    assert "Separate transfer-only plan (not applied): 1 x 4 = 4 points" in message
+    assert "\nHits:" not in message
     assert "Captain: New captain" in message
+
+
+def test_message_states_wildcard_evaluation_horizon():
+    message = format_recommendation({
+        "gameweek": 13,
+        "free_transfers": 1,
+        "transfers": {"should_take_hits": False, "transfers": []},
+        "starting_xi": [],
+        "bench": [],
+        "chips": {
+            "use_chip": "WC",
+            "recommendation": {"reason": "multi-gameweek gain"},
+            "opportunities": {
+                "WC": {
+                    "available": True,
+                    "evaluation_available": True,
+                    "expected_gain": 76.2,
+                    "horizon_gameweeks": 10,
+                    "squad": {
+                        "players": [],
+                        "starting_xi": [],
+                        "bench": [],
+                        "captain": {"name": "Captain"},
+                        "vice_captain": {"name": "Vice"},
+                    },
+                },
+            },
+        },
+    })
+
+    assert "WC: available; 76.2 projected points over 10 GWs" in message
 
 
 def test_transfer_plan_is_applied_before_lineup_selection():

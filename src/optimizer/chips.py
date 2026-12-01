@@ -22,11 +22,13 @@ class ChipsOptimizer:
                 "expected_gain": self._dynamic_tc_value(captain),
                 "target": captain.get("name") if captain else None,
                 "evaluation_available": captain is not None,
+                "horizon_gameweeks": 1,
             },
             "BB": {
                 "expected_gain": self._dynamic_bb_value(),
                 "target": None,
                 "evaluation_available": len(self.bench) == 4,
+                "horizon_gameweeks": 1,
             },
             "FH": {
                 "expected_gain": self._dynamic_fh_value(),
@@ -34,6 +36,7 @@ class ChipsOptimizer:
                 "squad": free_hit_squad,
                 "persistence": "one_gameweek_then_revert",
                 "evaluation_available": bool(free_hit_squad),
+                "horizon_gameweeks": 1,
             },
             "WC": {
                 "expected_gain": self._dynamic_wc_value(),
@@ -41,6 +44,7 @@ class ChipsOptimizer:
                 "squad": wildcard_squad,
                 "persistence": "permanent",
                 "evaluation_available": self._wildcard_evaluation_available(wildcard_squad),
+                "horizon_gameweeks": self._wildcard_horizon(),
             },
         }
         for chip, opportunity in opportunities.items():
@@ -55,10 +59,18 @@ class ChipsOptimizer:
         best_chip = max(candidates, key=lambda chip: opportunities[chip]["expected_gain"], default=None)
         recommendation = opportunities.get(best_chip)
         if recommendation:
-            recommendation["reason"] = (
-                f"the projected gain of {recommendation['expected_gain']:.1f} points "
-                f"meets the configured minimum of {self.minimum_gain:.1f}"
-            )
+            horizon = recommendation.get("horizon_gameweeks", 1)
+            if horizon > 1:
+                reason = (
+                    f"the projected gain of {recommendation['expected_gain']:.1f} points "
+                    f"over {horizon} gameweeks meets the configured minimum of {self.minimum_gain:.1f}"
+                )
+            else:
+                reason = (
+                    f"the projected gain of {recommendation['expected_gain']:.1f} points "
+                    f"meets the configured minimum of {self.minimum_gain:.1f}"
+                )
+            recommendation["reason"] = reason
         else:
             unavailable_evaluations = [
                 chip for chip, opportunity in opportunities.items()
@@ -92,6 +104,15 @@ class ChipsOptimizer:
             proposed = current
         delta = max(0.0, proposed - current)
         return round(delta, 2)
+
+    def _wildcard_horizon(self):
+        baseline = self.wildcard_baseline or self.players
+        horizons = [
+            len(player.get("expected_points_by_event", {}))
+            for player in baseline
+            if isinstance(player.get("expected_points_by_event"), dict)
+        ]
+        return max(horizons, default=1)
 
     def _wildcard_evaluation_available(self, proposed_squad=None):
         current_players = self.wildcard_baseline or self.players
@@ -155,7 +176,7 @@ class ChipsOptimizer:
         return {"players": squad, "starting_xi": starters, "bench": bench, "captain": captain, "vice_captain": vice}
 
     def build_chip_squad(self, score_field="expected_points"):
-        return self._chip_squad(score_field, "expected_points")
+        return self._chip_squad(score_field, score_field)
 
     @classmethod
     def build_best_squad(cls, players, budget, score_field="expected_points"):

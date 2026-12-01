@@ -177,6 +177,35 @@ def test_squad_chips_include_full_legal_squad_and_lineup():
     assert result["opportunities"]["WC"]["persistence"] == "permanent"
 
 
+def test_wildcard_lineup_uses_multi_gameweek_projection_scores():
+    players = []
+    team_id = 0
+    for position, count in (("GKP", 2), ("DEF", 5), ("MID", 5), ("FWD", 3)):
+        for index in range(count):
+            players.append({
+                "id": f"{position}{index}",
+                "name": f"{position} {index}",
+                "position": position,
+                "team": team_id,
+                "price": 5,
+                "expected_points": 20,
+                "wildcard_expected_points": 20,
+                "wildcard_projection_available": True,
+                "wildcard_confidence": 1.0,
+            })
+            team_id += 1
+    players[7]["expected_points"] = 1
+    players[7]["wildcard_expected_points"] = 100
+    players[12]["expected_points"] = 100
+    players[12]["wildcard_expected_points"] = 1
+
+    optimizer = ChipsOptimizer(all_players=players, budget=100)
+    wildcard = optimizer.build_chip_squad("wildcard_expected_points")
+
+    assert players[7] in wildcard["starting_xi"]
+    assert players[12] not in wildcard["starting_xi"]
+
+
 def test_projection_provides_multi_gameweek_wildcard_value():
     player = {"id": 1, "first_name": "Fit", "second_name": "Player", "team": 1, "ep_next": "6.0", "status": "a"}
     player["expected_points_by_event"] = {"4": 6, "5": 7, "6": 8}

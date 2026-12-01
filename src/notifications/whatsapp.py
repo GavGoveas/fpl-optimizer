@@ -52,8 +52,13 @@ def format_recommendation(recommendation):
         for item in transfer["transfers"]:
             lines.append(f"- {item['player_out']['name']} -> {item['player_in']['name']} ({item['gain']:.1f} projected points)")
     if transfer.get("hit_count", 0):
+        hit_label = (
+            "Separate transfer-only plan (not applied)"
+            if chip in {"FH", "WC"} and chip_squad
+            else "Hits"
+        )
         lines.append(
-            f"Hits: {transfer['hit_count']} x 4 = {transfer.get('hit_cost', transfer['hit_count'] * 4)} points; "
+            f"{hit_label}: {transfer['hit_count']} x 4 = {transfer.get('hit_cost', transfer['hit_count'] * 4)} points; "
             f"net projected gain: {transfer.get('net_gain', 0):.1f}"
         )
     captain = recommendation.get("captain", {})
@@ -109,7 +114,12 @@ def format_recommendation(recommendation):
             if not opportunity.get("evaluation_available"):
                 evaluation = "not evaluated (insufficient data)"
             else:
-                evaluation = f"{opportunity.get('expected_gain', 0):.1f} projected points"
+                gain = opportunity.get("expected_gain", 0)
+                horizon = opportunity.get("horizon_gameweeks", 1)
+                if chip_name == "WC" and horizon > 1:
+                    evaluation = f"{gain:.1f} projected points over {horizon} GWs"
+                else:
+                    evaluation = f"{gain:.1f} projected points this GW"
             lines.append(f"- {chip_name}: {availability}; {evaluation}")
     if chip:
         lines.append(f"USE {chip} because {chip_reason}")
