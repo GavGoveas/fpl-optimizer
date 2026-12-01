@@ -44,9 +44,9 @@ class FPLAPI:
 
     def get_current_gameweek(self):
         events = self.get_bootstrap().get("events", [])
-        current = next((event for event in events if event.get("is_current")), None)
+        current = next((event for event in events if event.get("is_next")), None)
         if current is None:
-            current = next((event for event in events if event.get("is_next") or event.get("is_previous")), None)
+            current = next((event for event in events if event.get("is_current")), None)
         return current["id"] if current else None
 
     def get_current_gameweek_fixtures(self, gameweek: int | None = None):
@@ -70,28 +70,61 @@ class FPLAPI:
     def get_manager_free_transfers(self, manager_id: int, gameweek: int | None = None):
         entry = self.get_manager(manager_id)
         history = self.get_manager_history(manager_id)
-        target_gameweek = gameweek if gameweek is not None else entry.get("current_event") or self.get_current_gameweek()
+        bootstrap = self.get_bootstrap()
+        target_gameweek = gameweek if gameweek is not None else entry.get("current_event") or next(
+            (event["id"] for event in bootstrap.get("events", []) if event.get("is_next")),
+            None,
+        )
         if target_gameweek is None:
-            return 1
-        return self.remaining_free_transfers(history, target_gameweek)
+            target_gameweek = next(
+                (event["id"] for event in bootstrap.get("events", []) if event.get("is_current")),
+                None,
+            )
+        if target_gameweek is None:
+            raise ValueError("The FPL API did not identify a gameweek for free-transfer calculation")
+        cap = self.free_transfer_cap(bootstrap)
+        return self.remaining_free_transfers(history, target_gameweek, cap)
 
     @staticmethod
-    def upcoming_free_transfers(history):
+    def upcoming_free_transfers(history, max_free_transfers=5):
         available = 1
+        chips_by_event = FPLAPI._chips_by_event(history)
         for event in sorted(history.get("current", []), key=lambda item: item.get("event", 0)):
             transfers = int(event.get("event_transfers", 0) or 0)
-            used_free_transfers = min(transfers, available)
-            available = min(5, available - used_free_transfers + 1)
+            free_transfers_used = 0 if chips_by_event.get(event.get("event"), set()) & {"freehit", "wildcard"} else min(transfers, available)
+            available = min(max_free_transfers, available - free_transfers_used + 1)
         return available
 
     @staticmethod
-    def remaining_free_transfers(history, gameweek):
+    def remaining_free_transfers(history, gameweek, max_free_transfers=5):
         available = 1
+        chips_by_event = FPLAPI._chips_by_event(history)
         for event in sorted(history.get("current", []), key=lambda item: item.get("event", 0)):
             transfers = int(event.get("event_transfers", 0) or 0)
-            used = min(transfers, available)
+            used = 0 if chips_by_event.get(event.get("event"), set()) & {"freehit", "wildcard"} else min(transfers, available)
             available -= used
             if event.get("event") == gameweek:
                 return max(0, available)
-            available = min(5, available + 1)
+            available = min(max_free_transfers, available + 1)
         return max(0, available)
+
+    @staticmethod
+    def free_transfer_cap(bootstrap):
+        extra_transfers = (bootstrap.get("game_settings") or {}).get("max_extra_free_transfers")
+        if extra_transfers is None:
+            raise ValueError("FPL bootstrap is missing game_settings.max_extra_free_transfers")
+        try:
+            extra_transfers = int(extra_transfers)
+        except (TypeError, ValueError) as error:
+            raise ValueError("FPL max_extra_free_transfers must be a non-negative integer") from error
+        if extra_transfers < 0:
+            raise ValueError("FPL max_extra_free_transfers must be a non-negative integer")
+        return extra_transfers + 1
+
+    @staticmethod
+    def _chips_by_event(history):
+        chips_by_event = {}
+        for chip in history.get("chips", []):
+            name = "".join(character for character in str(chip.get("name", "")).lower() if character.isalnum())
+            chips_by_event.setdefault(chip.get("event"), set()).add(name)
+        return chips_by_event

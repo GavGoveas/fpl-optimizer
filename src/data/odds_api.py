@@ -72,8 +72,7 @@ class OddsAPI:
             fixtures = [{"id": fixture_id} for fixture_id in fixture_ids]
         else:
             fixtures = self.get_event_fixtures(sport=sport, region=region)
-        players = []
-        seen = set()
+        player_markets = {}
         for match in fixtures:
             event_id = match.get("id")
             if not event_id:
@@ -86,28 +85,58 @@ class OddsAPI:
                 for market in bookmaker.get("markets", []):
                     if market.get("key") != "player_goal_scorer_anytime":
                         continue
-                    raw_outcomes = [outcome for outcome in market.get("outcomes", []) if float(outcome.get("price") or 0) > 1]
-                    implied = [1.0 / float(outcome["price"]) for outcome in raw_outcomes]
-                    overround = sum(implied)
+                    outcomes_by_player = {}
                     for outcome in market.get("outcomes", []):
-                        name = (outcome.get("description") or outcome.get("name") or "").strip()
-                        if not name or name.lower() in {"yes", "no"}:
+                        name = str(outcome.get("name") or "").strip()
+                        description = str(outcome.get("description") or "").strip()
+                        side = name.lower()
+                        if side in {"yes", "no"}:
+                            player_name = description
+                        elif description.lower() in {"yes", "no"}:
+                            player_name = name
+                            side = description.lower()
+                        else:
+                            player_name = description or name
+                        if not player_name:
                             continue
-                        price = float(outcome.get("price") or 0)
+                        try:
+                            price = float(outcome.get("price") or 0)
+                        except (TypeError, ValueError):
+                            continue
                         if price <= 1:
                             continue
-                        probability = (1.0 / price) / overround if overround else 0.0
-                        key = (name, event_id)
-                        if key in seen:
+                        outcome_side = side if side in {"yes", "no"} else "yes"
+                        outcomes_by_player.setdefault(player_name, {})[outcome_side] = price
+                    bookmaker_name = bookmaker.get("key") or bookmaker.get("title") or ""
+                    for name, outcomes in outcomes_by_player.items():
+                        yes_price = outcomes.get("yes")
+                        if yes_price is None:
                             continue
-                        seen.add(key)
-                        players.append({
-                            "player": name,
-                            "fixture_id": event_id,
-                            "game": match.get("home_team") + " vs " + match.get("away_team"),
-                            "price": price,
-                            "probability": max(0.0, min(1.0, probability)),
+                        yes_probability = 1.0 / yes_price
+                        no_price = outcomes.get("no")
+                        if no_price is not None:
+                            no_probability = 1.0 / no_price
+                            yes_probability /= yes_probability + no_probability
+                        key = (name, event_id)
+                        player_markets.setdefault(key, {}).setdefault(bookmaker_name, {
+                            "probability": yes_probability,
+                            "price": yes_price,
+                            "vig_free": no_price is not None,
                         })
+        players = []
+        for (name, event_id), bookmaker_quotes in player_markets.items():
+            quotes = list(bookmaker_quotes.values())
+            match = next(item for item in fixtures if item.get("id") == event_id)
+            yes_probabilities = [quote["probability"] for quote in quotes]
+            players.append({
+                "player": name,
+                "fixture_id": event_id,
+                "game": f"{match.get('home_team', '')} vs {match.get('away_team', '')}",
+                "price": quotes[0]["price"],
+                "probability": max(0.0, min(1.0, sum(yes_probabilities) / len(yes_probabilities))),
+                "vig_free": all(quote["vig_free"] for quote in quotes),
+                "bookmaker_count": len(quotes),
+            })
         return sorted(players, key=lambda item: item["probability"], reverse=True)
 
     def get_team_odds(self, team_name):

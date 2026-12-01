@@ -1,9 +1,13 @@
+import requests
+from datetime import datetime
+
 from src.config import settings
 from src.data.fbref import FBRef
 from src.data.fpl_api import FPLAPI
 from src.data.news import News
 from src.data.odds_api import OddsAPI
 from src.data.soccerdata import SoccerData
+from src.data.understat import Understat
 from src.optimizer.chips import ChipsOptimizer
 from src.optimizer.projections import ProjectionEngine
 from src.optimizer.transfers import TransferOptimizer
@@ -13,57 +17,104 @@ class RecommendationService:
     """Assemble live FPL state and optional enrichment into one recommendation."""
 
     POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
+    CHIP_CODES = {"3xc": "TC", "bboost": "BB", "freehit": "FH", "wildcard": "WC"}
 
-    def __init__(self, fpl=None, news=None, projection_engine=None, fbref=None, soccerdata=None, odds=None):
+    def __init__(self, fpl=None, news=None, projection_engine=None, fbref=None, soccerdata=None, odds=None, understat=None):
         self.fpl = fpl or FPLAPI()
         self.news = news or News(settings.rss_urls, settings.gemini_api_key)
         self.projection_engine = projection_engine or ProjectionEngine()
         self.fbref = fbref or FBRef()
         self.soccerdata = soccerdata or SoccerData(settings.soccerdata_api_key, settings.soccerdata_url)
         self.odds = odds or OddsAPI(settings.odds_api_key, settings.odds_api_url)
+        self.understat = understat or Understat()
 
     def build(self, manager_id=None, gameweek=None, news_items=None):
-        manager_id = manager_id or settings.manager_id
+        manager_id = manager_id if manager_id is not None else settings.manager_id
         if manager_id is None:
             raise ValueError("FPL_MANAGER_ID must be configured")
         bootstrap = self.fpl.get_bootstrap()
-        gameweek = gameweek or self.fpl.get_current_gameweek()
+        gameweek = gameweek if gameweek is not None else self.fpl.get_current_gameweek()
+        if gameweek is None:
+            raise ValueError("The FPL API did not identify a current or upcoming gameweek")
         manager = self.fpl.get_manager(manager_id)
         picks = self.fpl.get_manager_picks(manager_id, gameweek)["picks"]
+        purchase_prices = {pick["element"]: pick["purchase_price"] / 10 for pick in picks}
         history = self.fpl.get_manager_history(manager_id)
+        team_value_tenths = manager.get("value")
+        if team_value_tenths is None:
+            team_value_tenths = manager.get("last_deadline_value")
+        bank_tenths = manager.get("bank")
+        if bank_tenths is None:
+            bank_tenths = manager.get("last_deadline_bank")
+        if team_value_tenths is None or bank_tenths is None:
+            raise ValueError("FPL manager response is missing team value or bank")
+        team_value = team_value_tenths / 10
+        bank = bank_tenths / 10
         news_items = news_items if news_items is not None else self.news.fetch_news()
         classified_news = self.news.summarize_with_gemini(news_items, model=settings.gemini_model)
         if isinstance(classified_news, dict):
             news_items = classified_news["source_items"]
-        enrichment = self._fetch_enrichment(gameweek)
+            gemini_source = True
+        else:
+            gemini_source = False
+        fixtures = self.fpl.get_fixtures()
         team_names = {team["id"]: team["name"] for team in bootstrap.get("teams", [])}
+        fixtures = [
+            {
+                **fixture,
+                "team_h_name": team_names.get(fixture.get("team_h"), ""),
+                "team_a_name": team_names.get(fixture.get("team_a"), ""),
+            }
+            for fixture in fixtures
+        ]
+        gameweek_fixtures = [fixture for fixture in fixtures if fixture.get("event") == gameweek]
+        season = self._understat_season(bootstrap)
+        enrichment = self._fetch_enrichment(gameweek, gameweek_fixtures, season)
+        if gemini_source:
+            enrichment["available_sources"].append("Gemini")
+        gemini_error = getattr(self.news, "last_error", None)
+        if gemini_error:
+            enrichment["errors"]["Gemini"] = gemini_error
         elements = [dict(player, team_name=team_names.get(player.get("team"), "")) for player in bootstrap["elements"]]
-        fixtures = self.fpl.get_current_gameweek_fixtures(gameweek)
         projected = self.projection_engine.project(
             elements, fixtures, gameweek, news_items,
             enrichment["fbref"], enrichment["odds"],
             wildcard_horizon=settings.wildcard_horizon,
+            understat_stats=enrichment["understat"].get("players", {}),
+            understat_teams=enrichment["understat"].get("teams", {}),
+            understat_league_xga=enrichment["understat"].get("league_xga_per_match"),
         )
+        for player in projected:
+            player["external_injury_update"] = self._find_external_injury(
+                player, enrichment.get("injuries")
+            )
         by_id = {player["id"]: self._normalize(player) for player in projected}
-        squad = [by_id[pick["element"]] for pick in picks]
+        squad = []
+        for pick in picks:
+            player = by_id[pick["element"]]
+            player["purchase_price"] = purchase_prices.get(player["id"], player["price"])
+            squad.append(player)
+        squad_sell_value = sum(
+            TransferOptimizer.calculate_selling_price(player["purchase_price"], player["price"])
+            for player in squad
+        )
+        budget = squad_sell_value + bank
         squad_ids = {player["id"] for player in squad}
         players = [player for player in by_id.values() if player["id"] not in squad_ids]
-        current_free_transfers = self.fpl.remaining_free_transfers(history, gameweek)
-        free_transfers = settings.free_transfers_override
-        if free_transfers is None:
-            free_transfers = current_free_transfers
+        max_free_transfers = FPLAPI.free_transfer_cap(bootstrap)
+        current_free_transfers = self.fpl.remaining_free_transfers(history, gameweek, max_free_transfers)
+        free_transfers = current_free_transfers
         transfer_analysis = TransferOptimizer(
             squad=squad,
             players=players,
-            bank=manager.get("last_deadline_bank", manager.get("bank", 0)) / 10,
+            bank=bank,
             free_transfers=free_transfers,
         ).analyze_transfer_hits()
         transfer_squad = self._apply_transfers(squad, transfer_analysis["transfers"])
         starting, bench = ChipsOptimizer.select_lineup(transfer_squad)
-        used_chips = {chip.get("name", "").upper().replace(" ", "_") for chip in history.get("chips", [])}
-        available_chips = {chip for chip in {"TC", "BB", "FH", "WC"} if chip not in used_chips}
+        current_starting, _ = ChipsOptimizer.select_lineup(squad)
+        available_chips = self._available_chips(bootstrap.get("chips", []), history, gameweek)
         all_players = list(by_id.values())
-        budget = (manager.get("last_deadline_value", manager.get("value", 0)) + manager.get("last_deadline_bank", manager.get("bank", 0))) / 10
         chip_optimizer = ChipsOptimizer(
             starting,
             bench,
@@ -71,6 +122,8 @@ class RecommendationService:
             minimum_gain=settings.chip_minimum_gain,
             all_players=all_players,
             budget=budget,
+            free_hit_baseline=current_starting,
+            wildcard_baseline=current_starting,
         )
         free_hit_squad = chip_optimizer.build_chip_squad("expected_points")
         wildcard_squad = chip_optimizer.build_chip_squad("wildcard_expected_points")
@@ -107,9 +160,13 @@ class RecommendationService:
         ]
         recommendation = {
             "manager_id": manager_id,
-            "gameweek": gameweek + 1,
+            "gameweek": gameweek,
             "source_gameweek": gameweek,
             "manager_name": manager.get("name"),
+            "team_value": team_value,
+            "squad_sell_value": squad_sell_value,
+            "bank": bank,
+            "budget": budget,
             "current_free_transfers": current_free_transfers,
             "free_transfers": free_transfers,
             "transfers": transfer_analysis,
@@ -119,13 +176,55 @@ class RecommendationService:
             "captain": captain,
             "vice_captain": vice_captain,
             "captain_candidates": captain_candidates,
-            "sources": ["FPL API", "RSS news"] + enrichment["available_sources"],
+            "availability_warnings": [
+                {
+                    "name": player["name"],
+                    "status": player.get("status", "a"),
+                    "chance_of_playing_next_round": player.get("chance_of_playing_next_round"),
+                    "availability": player.get("availability"),
+                    "external_update": player.get("external_injury_update"),
+                }
+                for player in transfer_squad
+                if player.get("availability") is None
+                or player.get("status", "a") != "a"
+                or player.get("chance_of_playing_next_round") is not None
+                and player["chance_of_playing_next_round"] < 100
+                or player.get("external_injury_update") is not None
+            ],
+            "sources": ["FPL API"] + (["RSS news"] if news_items else []) + enrichment["available_sources"],
             "source_errors": enrichment["errors"],
         }
-        recommendation["validation"] = self.validate_recommendation(recommendation, fixtures, bootstrap)
+        recommendation["validation"] = self.validate_recommendation(recommendation, gameweek_fixtures, bootstrap)
         if not recommendation["validation"]["valid"]:
             raise ValueError("Recommendation validation failed: " + "; ".join(recommendation["validation"]["errors"]))
         return recommendation
+
+    @classmethod
+    def _available_chips(cls, chip_rules, history, gameweek):
+        available = set()
+        if not isinstance(chip_rules, list):
+            return available
+        history_chips = history.get("chips", [])
+        for rule in chip_rules:
+            chip_name = "".join(character for character in str(rule.get("name", "")).lower() if character.isalnum())
+            chip_code = cls.CHIP_CODES.get(chip_name)
+            start_event = rule.get("start_event")
+            stop_event = rule.get("stop_event")
+            if chip_code is None or start_event is None or stop_event is None:
+                continue
+            start_event = int(start_event)
+            stop_event = int(stop_event)
+            if not start_event <= gameweek <= stop_event:
+                continue
+            used = sum(
+                1
+                for chip in history_chips
+                if "".join(character for character in str(chip.get("name", "")).lower() if character.isalnum()) == chip_name
+                and start_event <= int(chip.get("event", 0)) <= stop_event
+            )
+            if used < int(rule.get("number", 0)):
+                available.add(chip_code)
+        return available
 
     @classmethod
     def validate_recommendation(cls, recommendation, fixtures, bootstrap):
@@ -183,40 +282,85 @@ class RecommendationService:
 
     @staticmethod
     def _captain_score(player):
-        distribution = player.get("distribution") or {}
-        distribution_mean = distribution.get("mean")
         projected = float(player.get("expected_points", 0) or 0)
-        base = projected if distribution_mean is None else (projected + float(distribution_mean)) / 2
-        minutes = max(0.0, min(1.0, float(player.get("minutes_probability", 1) or 0)))
         fixture_difficulty = player.get("fixture_difficulty")
         fixture_factor = 1.0 if fixture_difficulty is None else max(0.7, min(1.2, 1.15 - (float(fixture_difficulty) - 1) * 0.125))
         evidence = float(player.get("attacking_involvement", 0) or 0) + float(player.get("set_piece_involvement", 0) or 0) + float(player.get("anytime_goal_probability", 0) or 0)
         if player.get("position") in {"DEF", "GKP"} and evidence <= 0:
             return 0.0
-        return base * minutes * fixture_factor * (1.0 + min(0.25, float(player.get("anytime_goal_probability", 0) or 0)))
+        return projected * fixture_factor * (1.0 + min(0.25, float(player.get("anytime_goal_probability", 0) or 0)))
 
-    def _fetch_enrichment(self, gameweek=None):
-        values = {"fbref": {}, "odds": [], "available_sources": [], "errors": {}}
-        fixtures = self.fpl.get_current_gameweek_fixtures(gameweek) if gameweek is not None else self.fpl.get_fixtures()
+    @staticmethod
+    def _understat_season(bootstrap):
+        deadlines = []
+        for event in bootstrap.get("events", []):
+            deadline = event.get("deadline_time")
+            if not deadline:
+                continue
+            try:
+                deadlines.append(datetime.fromisoformat(str(deadline).replace("Z", "+00:00")))
+            except ValueError:
+                continue
+        if not deadlines:
+            return None
+        season_start = min(deadlines)
+        return season_start.year - (1 if season_start.month <= 6 else 0)
+
+    def _fetch_enrichment(self, gameweek=None, fixtures=None, season=None):
+        values = {"fbref": {}, "odds": [], "understat": {}, "available_sources": [], "errors": {}}
+        fixtures = fixtures if fixtures is not None else self.fpl.get_current_gameweek_fixtures(gameweek) if gameweek is not None else self.fpl.get_fixtures()
         providers = (("FBRef", self.fbref, "fetch_player_stats"),)
+        if season is not None:
+            providers += (("Understat", self.understat, "fetch_season_stats"),)
+        else:
+            values["errors"]["Understat"] = "FPL event deadlines are unavailable; season could not be determined"
         if settings.soccerdata_api_key:
             providers += (("Soccerdata", self.soccerdata, "get_injury_updates"),)
-        providers += (("Odds API", self.odds, "get_player_goal_scorer_market"),)
+        if settings.odds_api_key:
+            providers += (("Odds API", self.odds, "get_player_goal_scorer_market"),)
         for name, provider, method_name in providers:
             try:
                 if name == "Odds API":
                     result = provider.get_player_goal_scorer_market(sport="soccer_epl", region="uk", fpl_fixtures=fixtures)
+                elif name == "Understat":
+                    result = provider.fetch_season_stats(season)
                 elif name == "Soccerdata":
                     result = provider.get_injury_updates()
                 else:
                     result = getattr(provider, method_name)()
                 if name == "FBRef":
-                    values["fbref"] = result or values["fbref"]
+                    if result:
+                        values["fbref"] = result
+                        values["available_sources"].append(name)
+                    else:
+                        values["errors"][name] = "No player statistics were returned"
+                elif name == "Understat":
+                    if result.get("players"):
+                        values["understat"] = result
+                        values["available_sources"].append(name)
+                    else:
+                        values["errors"][name] = "No player statistics were returned"
                 elif name == "Odds API":
-                    values["odds"] = result or values["odds"]
-                values["available_sources"].append(name)
+                    if result:
+                        values["odds"] = result
+                        values["available_sources"].append(name)
+                    else:
+                        values["errors"][name] = "No player goal-scorer odds were returned"
+                elif name == "Soccerdata":
+                    if isinstance(result, dict) and result.get("available") is False:
+                        values["errors"][name] = "Provider reports that injury data is unavailable"
+                    else:
+                        values["injuries"] = result
+                        values["available_sources"].append(name)
+                elif result:
+                    values["available_sources"].append(name)
             except Exception as error:
-                values["errors"][name] = str(error)
+                if isinstance(error, requests.RequestException):
+                    status = getattr(getattr(error, "response", None), "status_code", None)
+                    detail = f"HTTP {status}" if status is not None else type(error).__name__
+                    values["errors"][name] = f"{type(error).__name__}: {detail}"
+                else:
+                    values["errors"][name] = f"{type(error).__name__}: {error}"
         return values
 
     @classmethod
@@ -230,16 +374,51 @@ class RecommendationService:
             "expected_points": player["expected_points"],
             "wildcard_expected_points": player["wildcard_expected_points"],
             "wildcard_confidence": player["wildcard_confidence"],
+            "wildcard_projection_available": player.get("wildcard_projection_available", False),
+            "expected_points_by_event": player.get("expected_points_by_event", {}),
+            "projection_sources_by_event": player.get("projection_sources_by_event", {}),
             "availability": player.get("availability", 1.0),
+            "status": player.get("status", "a"),
+            "chance_of_playing_next_round": player.get("chance_of_playing_next_round"),
             "expected_minutes": player["expected_minutes"],
             "minutes_probability": player.get("minutes_probability"),
             "clean_sheet_probability": player.get("clean_sheet_probability"),
+            "fixture_difficulty": player.get("fixture_difficulty"),
+            "external_injury_update": player.get("external_injury_update"),
             "attacking_involvement": player.get("attacking_involvement", 0),
             "set_piece_involvement": player.get("set_piece_involvement", 0),
             "anytime_goal_probability": player.get("anytime_goal_probability", 0),
             "distribution": player.get("distribution", {}),
             "form": player.get("form"),
         }
+
+    @staticmethod
+    def _find_external_injury(player, payload):
+        if isinstance(payload, dict):
+            records = payload.get("results", payload.get("injuries", payload.get("data", [])))
+        else:
+            records = payload
+        if not isinstance(records, list):
+            return None
+        names = {
+            "".join(character for character in value.lower() if character.isalnum())
+            for value in (player.get("name", ""), player.get("web_name", ""))
+            if isinstance(value, str) and value
+        }
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            external_name = record.get("player_name") or record.get("name") or record.get("player")
+            if isinstance(external_name, dict):
+                external_name = external_name.get("name")
+            if not isinstance(external_name, str):
+                continue
+            normalized_name = "".join(
+                character for character in external_name.lower() if character.isalnum()
+            )
+            if normalized_name in names:
+                return record
+        return None
 
     @staticmethod
     def _replacement_gain(current_players, candidate_players):

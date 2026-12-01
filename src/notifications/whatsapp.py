@@ -24,6 +24,12 @@ def format_recommendation(recommendation):
         f"FPL GW {recommendation['gameweek']} plan",
         f"GW {recommendation['gameweek']} free transfers available: {recommendation['free_transfers']}",
     ]
+    if recommendation.get("team_value") is not None:
+        lines.append(
+            f"Team value: £{recommendation['team_value']:.1f}m; "
+            f"squad sale value: £{recommendation.get('squad_sell_value', 0):.1f}m; "
+            f"bank: £{recommendation.get('bank', 0):.1f}m"
+        )
     chip_data = recommendation.get("chips", {})
     chip = chip_data.get("use_chip", chip_data.get("best_chip"))
     chip_squad = chip_data.get("opportunities", {}).get(chip, {}).get("squad") if chip else None
@@ -39,6 +45,11 @@ def format_recommendation(recommendation):
         lines.append(f"Transfer strategy: {strategy}")
         for item in transfer["transfers"]:
             lines.append(f"- {item['player_out']['name']} -> {item['player_in']['name']} ({item['gain']:.1f} projected points)")
+    if transfer.get("hit_count", 0):
+        lines.append(
+            f"Hits: {transfer['hit_count']} x 4 = {transfer.get('hit_cost', transfer['hit_count'] * 4)} points; "
+            f"net projected gain: {transfer.get('net_gain', 0):.1f}"
+        )
     captain = recommendation.get("captain", {})
     vice_captain = recommendation.get("vice_captain", {})
     if chip_squad:
@@ -56,7 +67,44 @@ def format_recommendation(recommendation):
     bench = lineup.get("bench", [])
     lines.append("Starting XI: " + ", ".join(player["name"] for player in starting_xi))
     lines.append("Bench order: " + ", ".join(player["name"] for player in bench))
+    fixture_ratings = [
+        f"{player['name']} {player['fixture_difficulty']}"
+        for player in starting_xi + bench
+        if player.get("fixture_difficulty") is not None
+    ]
+    if fixture_ratings:
+        lines.append("FDR (lower is easier): " + "; ".join(fixture_ratings))
+    warnings = recommendation.get("availability_warnings", [])
+    if warnings:
+        lines.append("Availability warnings:")
+        for player in warnings:
+            chance = player.get("chance_of_playing_next_round")
+            availability = player.get("availability")
+            detail = f"status {player.get('status', 'unknown')}"
+            if chance is not None:
+                detail += f", FPL chance {chance}%"
+            elif availability is None:
+                detail += ", availability unverified"
+            external_update = player.get("external_update")
+            if isinstance(external_update, dict):
+                update = external_update.get("injury") or external_update.get("status") or external_update.get("reason")
+                if update:
+                    detail += f", external update: {update}"
+            lines.append(f"- {player['name']}: {detail}")
     chip_reason = chip_data.get("recommendation", {}).get("reason", "no chip recommendation was generated")
+    opportunities = chip_data.get("opportunities", {})
+    if opportunities:
+        lines.append("Chip evaluations:")
+        for chip_name in ("TC", "BB", "FH", "WC"):
+            opportunity = opportunities.get(chip_name)
+            if not opportunity:
+                continue
+            availability = "available" if opportunity.get("available") else "unavailable"
+            if not opportunity.get("evaluation_available"):
+                evaluation = "not evaluated (insufficient data)"
+            else:
+                evaluation = f"{opportunity.get('expected_gain', 0):.1f} projected points"
+            lines.append(f"- {chip_name}: {availability}; {evaluation}")
     if chip:
         lines.append(f"USE {chip} because {chip_reason}")
         chip_squad = recommendation["chips"].get("opportunities", {}).get(chip, {}).get("squad")
@@ -74,4 +122,11 @@ def format_recommendation(recommendation):
             lines.append(f"Chip vice-captain: {chip_squad['vice_captain']['name']}")
     else:
         lines.append(f"DO NOT USE ANY CHIP because {chip_reason}")
+    sources = recommendation.get("sources", [])
+    if sources:
+        lines.append("Data sources: " + ", ".join(sources))
+    source_errors = recommendation.get("source_errors", {})
+    if source_errors:
+        lines.append("Optional source errors:")
+        lines.extend(f"- {name}: {error}" for name, error in source_errors.items())
     return "\n".join(lines)

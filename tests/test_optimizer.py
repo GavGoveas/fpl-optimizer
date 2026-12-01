@@ -34,7 +34,7 @@ class TestOptimizer(unittest.TestCase):
         self.assertEqual(hit_analysis['gross_gain'], 3)
         self.assertFalse(hit_analysis['should_take_hits'])
 
-    def test_transfer_count_maximizes_net_gain_after_hits(self):
+    def test_transfer_count_uses_profitable_free_transfer(self):
         optimizer = TransferOptimizer(
             squad=[{"id": 1, "position": "MID", "price": 7, "expected_points": 4}],
             players=[{"id": 2, "position": "MID", "price": 7, "expected_points": 7}],
@@ -43,10 +43,10 @@ class TestOptimizer(unittest.TestCase):
 
         analysis = optimizer.analyze_transfer_hits()
 
-        self.assertEqual(analysis['transfer_count'], 0)
+        self.assertEqual(analysis['transfer_count'], 1)
         self.assertEqual(analysis['hit_count'], 0)
 
-    def test_necessary_plan_can_justify_hits_after_hold_baseline(self):
+    def test_necessary_plan_can_justify_hits_after_hit_cost(self):
         optimizer = TransferOptimizer(
             squad=[
                 {"id": 1, "position": "MID", "price": 7, "expected_points": 2},
@@ -64,6 +64,19 @@ class TestOptimizer(unittest.TestCase):
         self.assertTrue(analysis["transfer_necessary"])
         self.assertTrue(analysis["should_take_hits"])
         self.assertEqual(analysis["hit_count"], 1)
+
+    def test_selling_price_splits_only_the_capital_gain(self):
+        self.assertEqual(TransferOptimizer.calculate_selling_price(5.0, 5.3), 5.1)
+        self.assertEqual(TransferOptimizer.calculate_selling_price(5.3, 5.0), 5.0)
+
+    def test_transfer_affordability_uses_purchase_price_adjusted_sale_value(self):
+        optimizer = TransferOptimizer(
+            squad=[{"id": 1, "position": "MID", "price": 5.3, "purchase_price": 5.0, "expected_points": 2}],
+            players=[{"id": 2, "position": "MID", "price": 5.1, "expected_points": 8}],
+            bank=0,
+        )
+
+        assert optimizer.recommend_single_transfer() is not None
 
 if __name__ == '__main__':
     unittest.main()

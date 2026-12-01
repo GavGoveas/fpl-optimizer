@@ -2,7 +2,7 @@ name: Friday FPL recommendation
 
 on:
   schedule:
-    - cron: "0 16 * * 5"
+    - cron: "30 13 * * 5"
   workflow_dispatch:
 
 jobs:
@@ -14,11 +14,10 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install requests python-dotenv feedparser pandas twilio
+      - run: python -m pip install -r requirements.txt
       - run: python -m src.run_recommendation
         env:
           FPL_MANAGER_ID: ${{ secrets.FPL_MANAGER_ID }}
-          FPL_FREE_TRANSFERS: ${{ secrets.FPL_FREE_TRANSFERS }}
           RSS_URLS: ${{ vars.RSS_URLS }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           CHIP_MINIMUM_GAIN: ${{ vars.CHIP_MINIMUM_GAIN }}

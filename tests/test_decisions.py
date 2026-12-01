@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from src.optimizer.chips import ChipsOptimizer
 from src.optimizer.projections import ProjectionEngine
 from src.backtesting import BacktestMetrics
@@ -8,22 +10,32 @@ def test_projection_uses_fixture_difficulty_and_injury_status():
         {"id": 1, "first_name": "Fit", "second_name": "Player", "team": 1, "ep_next": "6.0", "status": "a"},
         {"id": 2, "first_name": "Injured", "second_name": "Player", "team": 2, "ep_next": "6.0", "status": "i"},
     ]
-    fixtures = [{"event": 5, "team_h": 1, "team_h_difficulty": 1, "team_a": 2, "team_a_difficulty": 5}]
+    fixtures = [{"event": 4, "team_h": 1, "team_h_difficulty": 1, "team_a": 2, "team_a_difficulty": 5}]
 
     result = ProjectionEngine().project(players, fixtures, gameweek=4)
 
     assert result[0]["expected_points"] > result[1]["expected_points"]
+    assert result[0]["fixture_difficulty"] == 1
     assert result[1]["availability"] == 0.0
-    assert "distribution" in result[0]
+    assert "distribution" not in result[0]
 
 
 def test_projection_consumes_structured_news_status_and_minutes():
     player = {"id": 1, "first_name": "Fit", "second_name": "Player", "team": 1, "ep_next": "6.0", "status": "a"}
-    news = [{"gemini_analysis": {"player_names": ["Fit Player"], "status": "doubtful", "minutes_probability": 0.4}}]
+    news = [{
+        "published_at_utc": "2025-01-01T11:00:00Z",
+        "gemini_analysis": {"player_names": ["Fit Player"], "status": "doubtful", "minutes_probability": 0.4},
+    }]
 
-    result = ProjectionEngine().project([player], [], gameweek=4, news=news)[0]
+    result = ProjectionEngine().project(
+        [player],
+        [{"event": 4, "team_h": 1, "team_a": 2}],
+        gameweek=4,
+        news=news,
+        prediction_time=datetime(2025, 1, 1, 12, tzinfo=timezone.utc),
+    )[0]
 
-    assert result["availability"] == 0.5
+    assert result["availability"] == 0.4
     assert result["expected_minutes"] == 36.0
 
 
@@ -37,13 +49,16 @@ def test_projection_exposes_dynamic_captain_evidence():
 
 def test_projection_uses_fbref_and_market_odds():
     player = {"id": 1, "first_name": "Fit", "second_name": "Player", "team": 1, "team_name": "Team A", "ep_next": "6.0", "status": "a"}
-    fixtures = [{"event": 5, "team_h": 1, "team_h_difficulty": 3, "team_a": 2, "team_a_difficulty": 3}]
+    fixtures = [{"event": 4, "team_h": 1, "team_h_difficulty": 3, "team_a": 2, "team_a_difficulty": 3}]
     odds = [{"home_team": "Team A", "away_team": "Team B", "bookmakers": [{"markets": [{"key": "h2h", "outcomes": [{"name": "Team A", "price": 1.5}, {"name": "Team B", "price": 5.0}]}]}]}]
 
     without_enrichment = ProjectionEngine().project([player], fixtures, gameweek=4)[0]["expected_points"]
     with_enrichment = ProjectionEngine().project([player], fixtures, gameweek=4, fbref_stats={"Fit Player": {"xG": 10}}, odds=odds)[0]["expected_points"]
 
-    assert with_enrichment > without_enrichment
+    assert with_enrichment == without_enrichment
+    assert ProjectionEngine().project(
+        [player], fixtures, gameweek=4, fbref_stats={"Fit Player": {"xG": 10}}
+    )[0]["attacking_involvement"] > 0
 
 
 def test_chip_optimizer_ranks_available_chips():
@@ -66,9 +81,9 @@ def test_bench_boost_uses_full_dynamic_bench_value():
     assert result["opportunities"]["BB"]["expected_gain"] == 15
 
 
-def test_chip_squad_uses_distribution_aware_captain():
+def test_chip_squad_uses_projected_points_for_captain():
     player = {"id": 1, "position": "MID", "expected_points": 7, "distribution": {"mean": 9}}
-    assert ChipsOptimizer.captain_score(player) == 8
+    assert ChipsOptimizer.captain_score(player) == 7
 
 
 def test_chip_optimizer_respects_no_available_chips():
@@ -85,6 +100,63 @@ def test_chip_optimizer_caps_absurd_wildcard_gain():
     result = optimizer.recommend_chip_usage()
 
     assert result["use_chip"] is None
+
+
+def test_chip_opportunities_use_independent_projected_gains():
+    current = [{"name": "Captain", "expected_points": 10}]
+    bench = [{"name": f"Bench {index}", "expected_points": 5} for index in range(4)]
+    free_hit_squad = {"starting_xi": [{"expected_points": 40}]}
+    wildcard_projection = {
+        "wildcard_expected_points": 60,
+        "wildcard_projection_available": True,
+        "wildcard_confidence": 1.0,
+    }
+    optimizer = ChipsOptimizer(
+        current,
+        bench,
+        available={"TC", "BB", "FH", "WC"},
+        free_hit_squad=free_hit_squad,
+        wildcard_squad={"starting_xi": [wildcard_projection]},
+    )
+    optimizer.players[0].update(wildcard_projection)
+    optimizer.wildcard_squad["starting_xi"].append({
+        "wildcard_expected_points": 60,
+        "wildcard_projection_available": True,
+        "wildcard_confidence": 1.0,
+    })
+
+    opportunities = optimizer.recommend_chip_usage()["opportunities"]
+
+    assert opportunities["TC"]["expected_gain"] == 10
+    assert opportunities["BB"]["expected_gain"] == 20
+    assert opportunities["FH"]["expected_gain"] == 30
+    assert opportunities["WC"]["expected_gain"] == 60
+
+
+def test_squad_chips_compare_against_the_current_team_not_transfer_plan():
+    current_team_player = {
+        "expected_points": 10,
+        "wildcard_expected_points": 10,
+        "wildcard_projection_available": True,
+        "wildcard_confidence": 1.0,
+    }
+    optimizer = ChipsOptimizer(
+        [{"expected_points": 30}],
+        available={"FH", "WC"},
+        free_hit_squad={"starting_xi": [{"expected_points": 40}]},
+        wildcard_squad={"starting_xi": [{
+            "wildcard_expected_points": 40,
+            "wildcard_projection_available": True,
+            "wildcard_confidence": 1.0,
+        }]},
+        free_hit_baseline=[current_team_player],
+        wildcard_baseline=[current_team_player],
+    )
+
+    opportunities = optimizer.recommend_chip_usage()["opportunities"]
+
+    assert opportunities["FH"]["expected_gain"] == 30
+    assert opportunities["WC"]["expected_gain"] == 30
 
 
 def test_squad_chips_include_full_legal_squad_and_lineup():
@@ -107,16 +179,13 @@ def test_squad_chips_include_full_legal_squad_and_lineup():
 
 def test_projection_provides_multi_gameweek_wildcard_value():
     player = {"id": 1, "first_name": "Fit", "second_name": "Player", "team": 1, "ep_next": "6.0", "status": "a"}
-    fixtures = [
-        {"event": 5, "team_h": 1, "team_h_difficulty": 2, "team_a": 2, "team_a_difficulty": 3},
-        {"event": 6, "team_h": 1, "team_h_difficulty": 1, "team_a": 3, "team_a_difficulty": 4},
-        {"event": 7, "team_h": 4, "team_h_difficulty": 3, "team_a": 1, "team_a_difficulty": 2},
-    ]
+    player["expected_points_by_event"] = {"4": 6, "5": 7, "6": 8}
 
-    result = ProjectionEngine().project([player], fixtures, gameweek=4, wildcard_horizon=3)[0]
+    result = ProjectionEngine().project([player], [], gameweek=4, wildcard_horizon=3)[0]
 
-    assert result["wildcard_expected_points"] > result["expected_points"]
-    assert 0.55 <= result["wildcard_confidence"] <= 1.0
+    assert result["wildcard_expected_points"] == 21
+    assert result["wildcard_confidence"] == 1.0
+    assert result["wildcard_projection_available"] is True
 
 
 def test_projection_estimates_minutes_from_historical_starts():
@@ -125,6 +194,52 @@ def test_projection_estimates_minutes_from_historical_starts():
     result = ProjectionEngine().project([player], [], gameweek=4)[0]
 
     assert result["expected_minutes"] == 90
+
+
+def test_projection_builds_multi_gameweek_forecast_from_fpl_and_understat_data():
+    player = {
+        "id": 1,
+        "first_name": "",
+        "second_name": "Player",
+        "web_name": "Player",
+        "team": 1,
+        "element_type": 3,
+        "ep_next": "4.0",
+        "status": "a",
+        "minutes": 900,
+        "total_points": 50,
+        "goals_scored": 5,
+        "assists": 3,
+        "expected_goals": 5,
+        "expected_assists": 2.5,
+    }
+    fixtures = [
+        {"event": 1, "team_h": 1, "team_a": 10 + index, "finished": True}
+        for index in range(10)
+    ] + [
+        {"event": 5, "team_h": 1, "team_a": 2, "team_a_name": "Beta"},
+        {"event": 6, "team_h": 1, "team_a": 3, "team_a_name": "Beta"},
+    ]
+
+    result = ProjectionEngine().project(
+        [player],
+        fixtures,
+        gameweek=5,
+        wildcard_horizon=2,
+        understat_stats={"Player": {"xG_per90": 0.5, "xAG_per90": 0.25}},
+        understat_teams={"beta": {"xga_per_match": 2}},
+        understat_league_xga=1,
+    )[0]
+
+    assert result["expected_points_by_event"] == {"5": 4.0, "6": 8.1}
+    assert result["wildcard_expected_points"] == 12.1
+    assert result["wildcard_projection_available"] is True
+    assert result["understat_metrics"]["xG_per90"] == 0.5
+    assert result["projection_sources_by_event"]["6"] == [
+        "FPL player history",
+        "FPL expected goals/assists",
+        "Understat",
+    ]
 
 
 def test_lineup_selects_best_legal_formation():

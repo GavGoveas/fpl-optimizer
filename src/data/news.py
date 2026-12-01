@@ -3,6 +3,8 @@ try:
 except ModuleNotFoundError:
     feedparser = None
 import json
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import requests
 
 
@@ -11,6 +13,7 @@ class News:
         self.rss_urls = list(rss_urls or [])
         self.gemini_api_key = gemini_api_key
         self.session = session or requests.Session()
+        self.last_error = None
 
     def fetch_news(self):
         if feedparser is None:
@@ -29,6 +32,17 @@ class News:
                         part.get("value", "") for part in entry.get("content", [])
                     ),
                 }
+                published_time = entry.get("published_parsed")
+                if published_time:
+                    published_at = datetime(*published_time[:6], tzinfo=timezone.utc)
+                    item["published_at_utc"] = published_at.isoformat()
+                elif item["published"]:
+                    try:
+                        published_at = parsedate_to_datetime(item["published"])
+                        if published_at.tzinfo is not None:
+                            item["published_at_utc"] = published_at.astimezone(timezone.utc).isoformat()
+                    except (TypeError, ValueError, OverflowError):
+                        pass
                 key = item["link"] or f"{item['title']}|{item['published']}"
                 if key not in seen:
                     seen.add(key)
@@ -36,6 +50,7 @@ class News:
         return entries
 
     def summarize_with_gemini(self, items, max_items=None, model="gemini-3.6-flash"):
+        self.last_error = None
         if not self.gemini_api_key or not items:
             return items
         source_items = list(items if max_items is None else items[:max_items])
@@ -53,7 +68,7 @@ class News:
         try:
             response = self.session.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                params={"key": self.gemini_api_key},
+                headers={"x-goog-api-key": self.gemini_api_key},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"responseMimeType": "application/json"},
@@ -68,13 +83,23 @@ class News:
                 for part in candidate.get("content", {}).get("parts", [])
             )
             parsed = json.loads(text)
-            analyses = parsed.get("analyses", []) if isinstance(parsed, dict) else []
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("analyses"), list):
+                raise ValueError("Gemini response is missing an analyses list")
+            analyses = parsed["analyses"]
+            if len(analyses) != len(source_items) or any(not isinstance(analysis, dict) for analysis in analyses):
+                raise ValueError("Gemini response does not contain one analysis per source item")
             enriched = []
             for index, item in enumerate(source_items):
-                analysis = analyses[index] if index < len(analyses) and isinstance(analyses[index], dict) else {}
+                analysis = analyses[index]
                 enriched.append(dict(item, gemini_analysis=analysis, gemini_raw=text))
             return {"raw": payload, "source_items": enriched}
-        except (requests.RequestException, ValueError, json.JSONDecodeError):
+        except (requests.RequestException, ValueError, json.JSONDecodeError) as error:
+            if isinstance(error, requests.RequestException):
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                detail = f"HTTP {status}" if status is not None else type(error).__name__
+                self.last_error = f"{type(error).__name__}: {detail}"
+            else:
+                self.last_error = f"{type(error).__name__}: {error}"
             return items
 
     def get_injury_updates(self, news=None):

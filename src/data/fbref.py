@@ -20,6 +20,7 @@ class FBRef:
         self.team_stats = {}
 
     def fetch_player_stats(self):
+        last_error = None
         for retry in range(3):
             try:
                 response = self.session.get(self.url, timeout=25)
@@ -27,11 +28,14 @@ class FBRef:
                     raise requests.HTTPError("FBRef access forbidden")
                 response.raise_for_status()
                 self.player_stats = self.parse_stats(response.text)
+                if not self.player_stats:
+                    raise ValueError("FBRef returned no player statistics")
                 return self.player_stats
-            except Exception:
-                time.sleep(1.5 * (retry + 1))
-        self.player_stats = {}
-        return self.player_stats
+            except (requests.RequestException, ValueError) as error:
+                last_error = error
+                if retry < 2:
+                    time.sleep(1.5 * (retry + 1))
+        raise RuntimeError("FBRef player-stat retrieval failed after three attempts") from last_error
 
     def fetch_team_stats(self):
         return self.team_stats

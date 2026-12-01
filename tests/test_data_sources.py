@@ -1,7 +1,11 @@
+import requests
+import pandas as pd
+
 from src.data.fpl_api import FPLAPI
 from src.data.news import News
 from src.data.odds_api import OddsAPI
 from src.data.soccerdata import SoccerData
+from src.data.understat import Understat
 
 
 class FakeResponse:
@@ -69,6 +73,8 @@ def test_news_keeps_full_feed_and_structured_gemini_analysis():
 
     class GeminiSession:
         def post(self, *args, **kwargs):
+            assert kwargs["headers"] == {"x-goog-api-key": "key"}
+            assert "params" not in kwargs
             return GeminiResponse()
 
     news.session = GeminiSession()
@@ -76,3 +82,91 @@ def test_news_keeps_full_feed_and_structured_gemini_analysis():
 
     assert len(result["source_items"]) == 21
     assert result["source_items"][0]["gemini_analysis"]["title"] == "ok"
+
+
+def test_rss_publication_time_is_normalized_for_availability_freshness(monkeypatch):
+    class FeedParser:
+        @staticmethod
+        def parse(url):
+            return type("Feed", (), {"entries": [{
+                "title": "Player update",
+                "published": "Wed, 01 Jan 2025 11:00:00 GMT",
+                "published_parsed": (2025, 1, 1, 11, 0, 0, 2, 1, 0),
+            }]})()
+
+    monkeypatch.setattr("src.data.news.feedparser", FeedParser)
+
+    result = News(["https://news.test/feed"]).fetch_news()
+
+    assert result[0]["published_at_utc"] == "2025-01-01T11:00:00+00:00"
+
+
+def test_gemini_failure_is_returned_as_an_explicit_source_error():
+    news = News(gemini_api_key="key")
+
+    class GeminiSession:
+        def post(self, *args, **kwargs):
+            raise requests.ConnectionError("unexpected failure")
+
+    news.session = GeminiSession()
+    result = news.summarize_with_gemini([{"title": "Update"}])
+
+    assert result == [{"title": "Update"}]
+    assert news.last_error == "ConnectionError: ConnectionError"
+
+
+def test_odds_yes_no_outcomes_are_de_vigged_per_player():
+    api = OddsAPI(api_key="key")
+    api.get_event_fixtures = lambda **kwargs: [{"id": "event-1", "home_team": "A", "away_team": "B"}]
+    api._request = lambda *args, **kwargs: {
+        "bookmakers": [{
+            "key": "book",
+            "markets": [{
+                "key": "player_goal_scorer_anytime",
+                "outcomes": [
+                    {"name": "Yes", "description": "Haaland", "price": 2.0},
+                    {"name": "No", "description": "Haaland", "price": 1.8},
+                    {"name": "Yes", "description": "Salah", "price": 4.0},
+                ],
+            }],
+        }],
+    }
+
+    odds = api.get_player_goal_scorer_market(fixture_ids=["event-1"])
+    by_name = {item["player"]: item for item in odds}
+
+    assert round(by_name["Haaland"]["probability"], 4) == 0.4737
+    assert by_name["Haaland"]["vig_free"] is True
+    assert by_name["Salah"]["probability"] == 0.25
+    assert by_name["Salah"]["vig_free"] is False
+
+
+def test_understat_normalizes_player_rates_and_team_xga():
+    player_index = pd.MultiIndex.from_tuples(
+        [("ENG-Premier League", 2025, "Player"), ("ENG-Premier League", 2025, "Player")],
+        names=["league", "season", "player"],
+    )
+    player_frame = pd.DataFrame([
+        {"team": "Old Team", "minutes": 900, "matches": 10, "xg": 5, "xa": 2},
+        {"team": "New Team", "minutes": 450, "matches": 5, "xg": 3, "xa": 1},
+    ], index=player_index)
+    team_frame = pd.DataFrame([
+        {"home_team": "Alpha", "away_team": "Beta", "home_xg": 2, "away_xg": 1},
+        {"home_team": "Beta", "away_team": "Alpha", "home_xg": 1, "away_xg": 3},
+    ])
+
+    class Reader:
+        def read_player_season_stats(self):
+            return player_frame
+
+        def read_team_match_stats(self):
+            return team_frame
+
+    result = Understat(reader_factory=lambda **kwargs: Reader()).fetch_season_stats(2025)
+
+    assert result["players"]["Player"]["team"] == "Old Team"
+    assert result["players"]["Player"]["minutes"] == 1350
+    assert round(result["players"]["Player"]["xG_per90"], 4) == 0.5333
+    assert result["teams"]["alpha"]["xga_per_match"] == 1
+    assert result["teams"]["beta"]["xga_per_match"] == 2.5
+    assert result["league_xga_per_match"] == 1.75

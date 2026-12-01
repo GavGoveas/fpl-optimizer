@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from src.data.fpl_api import FPLAPI
 from src.data.odds_api import OddsAPI
 from src.notifications.whatsapp import format_recommendation
@@ -42,6 +44,250 @@ def test_upcoming_free_transfers_reconstructs_banked_transfers():
 
     assert FPLAPI.upcoming_free_transfers(history) == 3
     assert FPLAPI.remaining_free_transfers(history, 3) == 2
+
+
+def test_free_transfer_cap_uses_bootstrap_configuration():
+    assert FPLAPI.free_transfer_cap({"game_settings": {"max_extra_free_transfers": 2}}) == 3
+    history = {"current": [{"event": event, "event_transfers": 0} for event in range(1, 5)]}
+
+    assert FPLAPI.remaining_free_transfers(history, 4, max_free_transfers=3) == 3
+
+
+def test_current_gameweek_prefers_next_event_over_current():
+    client = FPLAPI(
+        base_url="https://fpl.test",
+        session=_FakeSession([]),
+    )
+    client.session = _FakeSession({
+        "events": [
+            {"id": 4, "is_current": True},
+            {"id": 5, "is_next": True},
+        ],
+        "elements": [],
+        "teams": [],
+    })
+
+    assert client.get_current_gameweek() == 5
+
+
+def test_current_gameweek_does_not_fall_back_to_a_completed_event():
+    class Session:
+        def get(self, url, **kwargs):
+            class Response:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {
+                        "events": [{"id": 38, "is_previous": True}],
+                        "elements": [],
+                        "teams": [],
+                    }
+
+            return Response()
+
+    client = FPLAPI(
+        base_url="https://fpl.test",
+        session=Session(),
+    )
+
+    assert client.get_current_gameweek() is None
+
+
+def test_wildcard_and_free_hit_transfers_do_not_spend_free_transfers():
+    history = {
+        "current": [
+            {"event": 1, "event_transfers": 0},
+            {"event": 2, "event_transfers": 5},
+            {"event": 3, "event_transfers": 0},
+            {"event": 4, "event_transfers": 3},
+        ],
+        "chips": [
+            {"event": 2, "name": "freehit"},
+            {"event": 4, "name": "wildcard"},
+        ],
+    }
+
+    assert FPLAPI.remaining_free_transfers(history, 4) == 4
+
+
+def test_chip_availability_uses_fpl_chip_windows_and_history():
+    rules = [
+        {"name": "wildcard", "number": 1, "start_event": 1, "stop_event": 19},
+        {"name": "wildcard", "number": 1, "start_event": 20, "stop_event": 38},
+        {"name": "3xc", "number": 1, "start_event": 1, "stop_event": 38},
+    ]
+    history = {"chips": [{"name": "wildcard", "event": 10}, {"name": "3xc", "event": 8}]}
+
+    assert RecommendationService._available_chips(rules, history, 15) == set()
+    assert RecommendationService._available_chips(rules, history, 20) == {"WC"}
+
+
+def test_external_injury_records_match_exact_player_names():
+    player = {"name": "Bukayo Saka", "web_name": "Saka"}
+    updates = {"results": [
+        {"player_name": "Bukayo Saka", "injury": "ankle"},
+        {"player_name": "Other Player", "injury": "knee"},
+    ]}
+
+    assert RecommendationService._find_external_injury(player, updates) == updates["results"][0]
+
+
+def test_recommendation_build_uses_live_team_value_fdr_and_free_transfers(monkeypatch):
+    positions = [1, 1] + [2] * 5 + [3] * 5 + [4] * 3
+    elements = [
+        {
+            "id": index + 1,
+            "first_name": "Player",
+            "second_name": str(index + 1),
+            "web_name": f"Player {index + 1}",
+            "element_type": position,
+            "team": index % 5 + 1,
+            "now_cost": 50,
+            "ep_next": {1: "4", 2: "5", 3: "6", 4: "8"}[position],
+            "status": "a",
+            "chance_of_playing_next_round": 100,
+            "minutes": 900,
+            "starts": 10,
+        }
+        for index, position in enumerate(positions)
+    ]
+    fixtures = [
+        {"event": 5, "team_h": 1, "team_a": 2, "team_h_difficulty": 2, "team_a_difficulty": 4},
+        {"event": 5, "team_h": 3, "team_a": 4, "team_h_difficulty": 3, "team_a_difficulty": 2},
+        {"event": 5, "team_h": 5, "team_a": 6, "team_h_difficulty": 2, "team_a_difficulty": 3},
+    ]
+
+    class FakeFPL:
+        def get_bootstrap(self):
+            return {
+                "elements": elements,
+                "teams": [{"id": team_id, "name": f"Team {team_id}"} for team_id in range(1, 7)],
+                "chips": [],
+                "events": [{"id": 5}],
+                "game_settings": {"max_extra_free_transfers": 4},
+            }
+
+        def get_current_gameweek(self):
+            return 5
+
+        def get_manager(self, manager_id):
+            return {
+                "name": "Manager",
+                "value": 1050,
+                "bank": 250,
+                "last_deadline_value": 1000,
+                "last_deadline_bank": 200,
+            }
+
+        def get_manager_picks(self, manager_id, gameweek):
+            return {"picks": [{"element": player["id"], "purchase_price": 50} for player in elements]}
+
+        def get_manager_history(self, manager_id):
+            return {"current": [{"event": event, "event_transfers": 0} for event in range(1, 6)], "chips": []}
+
+        @staticmethod
+        def remaining_free_transfers(history, gameweek, max_free_transfers):
+            return FPLAPI.remaining_free_transfers(history, gameweek, max_free_transfers)
+
+        def get_fixtures(self):
+            return fixtures
+
+    class FakeNews:
+        last_error = None
+
+        @staticmethod
+        def fetch_news():
+            return []
+
+        @staticmethod
+        def summarize_with_gemini(items, model):
+            return items
+
+    class FakeFBRef:
+        @staticmethod
+        def fetch_player_stats():
+            return {"Player 15": {"xG": 3}}
+
+    monkeypatch.setattr(
+        "src.recommendations.settings",
+        SimpleNamespace(
+            manager_id=None,
+            gemini_model="test",
+            wildcard_horizon=3,
+            chip_minimum_gain=4,
+            soccerdata_api_key="",
+            odds_api_key="",
+        ),
+    )
+    service = RecommendationService(
+        fpl=FakeFPL(),
+        news=FakeNews(),
+        fbref=FakeFBRef(),
+        soccerdata=object(),
+        odds=object(),
+    )
+
+    result = service.build(manager_id=123)
+
+    assert result["validation"]["valid"] is True
+    assert result["gameweek"] == 5
+    assert result["team_value"] == 105
+    assert result["squad_sell_value"] == 75
+    assert result["bank"] == 25
+    assert result["budget"] == 100
+    assert result["free_transfers"] == 5
+    assert all(player["fixture_difficulty"] is not None for player in result["starting_xi"])
+    assert result["sources"] == ["FPL API", "FBRef"]
+
+
+def test_understat_season_is_derived_from_fpl_deadlines():
+    assert RecommendationService._understat_season({
+        "events": [{"deadline_time": "2025-08-15T17:30:00Z"}],
+    }) == 2025
+
+
+def test_recommendation_enrichment_calls_understat_for_derived_season(monkeypatch):
+    class FakeNews:
+        last_error = None
+
+    class FakeFBRef:
+        @staticmethod
+        def fetch_player_stats():
+            return {}
+
+    class FakeUnderstat:
+        requested_season = None
+
+        def fetch_season_stats(self, season):
+            self.requested_season = season
+            return {
+                "players": {"Player": {"xG_per90": 0.2}},
+                "teams": {},
+                "league_xga_per_match": None,
+            }
+
+    monkeypatch.setattr(
+        "src.recommendations.settings",
+        SimpleNamespace(soccerdata_api_key="", odds_api_key=""),
+    )
+    understat = FakeUnderstat()
+    service = RecommendationService(
+        news=FakeNews(),
+        fbref=FakeFBRef(),
+        understat=understat,
+        soccerdata=object(),
+        odds=object(),
+    )
+
+    result = service._fetch_enrichment(gameweek=5, fixtures=[], season=2025)
+
+    assert understat.requested_season == 2025
+    assert result["understat"]["players"]["Player"]["xG_per90"] == 0.2
+    assert "Understat" in result["available_sources"]
+    assert RecommendationService._understat_season({
+        "events": [{"deadline_time": "2026-02-01T12:00:00Z"}],
+    }) == 2025
 
 
 def test_message_labels_the_planned_gameweek():
@@ -109,10 +355,10 @@ def test_transfer_plan_is_applied_before_lineup_selection():
     assert [player["name"] for player in updated] == ["In", "Keep"]
 
 
-def test_captain_score_uses_distribution_when_available():
-    player = {"expected_points": 7, "distribution": {"mean": 9}}
+def test_captain_score_uses_fdr_without_reapplying_availability():
+    player = {"expected_points": 7, "fixture_difficulty": 1, "minutes_probability": 0.4}
 
-    assert RecommendationService._captain_score(player) == 8
+    assert round(RecommendationService._captain_score(player), 2) == 8.05
 
 
 def test_message_includes_captain_candidates():
@@ -128,6 +374,51 @@ def test_message_includes_captain_candidates():
         "chips": {"best_chip": None},
     })
     assert "Captain candidates: Saka (8.4)" in message
+
+
+def test_message_includes_budget_hits_availability_fdr_and_chip_assessments():
+    message = format_recommendation({
+        "gameweek": 5,
+        "free_transfers": 2,
+        "team_value": 100.0,
+        "squad_sell_value": 98.5,
+        "bank": 1.5,
+        "transfers": {
+            "should_take_hits": True,
+            "hit_count": 1,
+            "hit_cost": 4,
+            "net_gain": 2.5,
+            "transfers": [],
+        },
+        "starting_xi": [{"name": "Saka", "fixture_difficulty": 2}],
+        "bench": [],
+        "availability_warnings": [{
+            "name": "Saka",
+            "status": "d",
+            "chance_of_playing_next_round": 50,
+            "external_update": {"injury": "ankle"},
+        }],
+        "chips": {
+            "use_chip": None,
+            "recommendation": {"reason": "insufficient projection data"},
+            "opportunities": {
+                "WC": {
+                    "available": True,
+                    "evaluation_available": False,
+                    "expected_gain": 0,
+                },
+            },
+        },
+        "sources": ["FPL API"],
+        "source_errors": {"FBRef": "source unavailable"},
+    })
+
+    assert "Team value: £100.0m" in message
+    assert "Hits: 1 x 4 = 4 points" in message
+    assert "FDR (lower is easier): Saka 2" in message
+    assert "external update: ankle" in message
+    assert "WC: available; not evaluated (insufficient data)" in message
+    assert "FBRef: source unavailable" in message
 
 
 def test_validation_rejects_inconsistent_transfer_lineup():

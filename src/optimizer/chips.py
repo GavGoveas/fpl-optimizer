@@ -1,5 +1,5 @@
 class ChipsOptimizer:
-    def __init__(self, players=None, bench=None, free_hit_gain=0.0, wildcard_gain=0.0, available=None, minimum_gain=4.0, all_players=None, budget=None, free_hit_squad=None, wildcard_squad=None):
+    def __init__(self, players=None, bench=None, free_hit_gain=0.0, wildcard_gain=0.0, available=None, minimum_gain=4.0, all_players=None, budget=None, free_hit_squad=None, wildcard_squad=None, free_hit_baseline=None, wildcard_baseline=None):
         self.players = list(players or [])
         self.bench = list(bench or [])
         self.free_hit_gain = float(free_hit_gain)
@@ -10,62 +10,80 @@ class ChipsOptimizer:
         self.budget = budget
         self.free_hit_squad = free_hit_squad
         self.wildcard_squad = wildcard_squad
+        self.free_hit_baseline = list(free_hit_baseline or [])
+        self.wildcard_baseline = list(wildcard_baseline or [])
 
     def recommend_chip_usage(self):
         captain = max(self.players, key=self._points, default=None)
+        free_hit_squad = self.free_hit_squad or self._chip_squad()
+        wildcard_squad = self.wildcard_squad or self._chip_squad("wildcard_expected_points")
         opportunities = {
             "TC": {
                 "expected_gain": self._dynamic_tc_value(captain),
                 "target": captain.get("name") if captain else None,
+                "evaluation_available": captain is not None,
             },
             "BB": {
                 "expected_gain": self._dynamic_bb_value(),
                 "target": None,
+                "evaluation_available": len(self.bench) == 4,
             },
             "FH": {
                 "expected_gain": self._dynamic_fh_value(),
                 "target": None,
-                "squad": self.free_hit_squad or self._chip_squad(),
+                "squad": free_hit_squad,
                 "persistence": "one_gameweek_then_revert",
+                "evaluation_available": bool(free_hit_squad),
             },
             "WC": {
                 "expected_gain": self._dynamic_wc_value(),
                 "target": None,
-                "squad": self.wildcard_squad or self._chip_squad("wildcard_expected_points"),
+                "squad": wildcard_squad,
                 "persistence": "permanent",
+                "evaluation_available": self._wildcard_evaluation_available(wildcard_squad),
             },
         }
-        eligible = {chip: value for chip, value in opportunities.items() if chip in self.available}
-        best_chip = max(eligible, key=lambda chip: eligible[chip]["expected_gain"], default=None)
-        threshold = self._dynamic_threshold(best_chip, eligible) if best_chip else 0.0
-        if best_chip and (eligible[best_chip]["expected_gain"] <= 0 or eligible[best_chip]["expected_gain"] <= threshold):
-            best_chip = None
-        if best_chip:
-            eligible[best_chip]["expected_gain"] = round(eligible[best_chip]["expected_gain"], 2)
-        recommendation = eligible.get(best_chip)
-        if recommendation:
-            recommendation["reason"] = f"the dynamic model values this chip at {recommendation['expected_gain']:.1f} points, above the scenario-adjusted threshold of {threshold:.1f}"
-        else:
-            recommendation = {"expected_gain": 0.0, "target": None, "reason": "no available chip clears the dynamic expected-value threshold"}
-        return {"use_chip": best_chip, "best_chip": best_chip, "opportunities": eligible, "recommendation": recommendation}
-
-    def _dynamic_threshold(self, chip, opportunities):
-        if chip is None:
-            return 0.0
-        alternatives = [
-            float(value.get("expected_gain", 0.0))
-            for name, value in opportunities.items()
-            if name != chip
+        for chip, opportunity in opportunities.items():
+            opportunity["expected_gain"] = round(opportunity["expected_gain"], 2)
+            opportunity["available"] = chip in self.available
+        candidates = [
+            chip for chip, opportunity in opportunities.items()
+            if opportunity["available"]
+            and opportunity["evaluation_available"]
+            and opportunity["expected_gain"] >= self.minimum_gain
         ]
-        return round(max(alternatives, default=0.0), 2)
+        best_chip = max(candidates, key=lambda chip: opportunities[chip]["expected_gain"], default=None)
+        recommendation = opportunities.get(best_chip)
+        if recommendation:
+            recommendation["reason"] = (
+                f"the projected gain of {recommendation['expected_gain']:.1f} points "
+                f"meets the configured minimum of {self.minimum_gain:.1f}"
+            )
+        else:
+            unavailable_evaluations = [
+                chip for chip, opportunity in opportunities.items()
+                if opportunity["available"] and not opportunity["evaluation_available"]
+            ]
+            reason = f"no available chip meets the configured minimum of {self.minimum_gain:.1f} points"
+            if unavailable_evaluations:
+                reason += "; insufficient projection data to evaluate " + ", ".join(unavailable_evaluations)
+            recommendation = {
+                "expected_gain": 0.0,
+                "target": None,
+                "reason": reason,
+            }
+        return {"use_chip": best_chip, "best_chip": best_chip, "opportunities": opportunities, "recommendation": recommendation}
 
     def _dynamic_wc_value(self):
-        current = sum(self._points(player) for player in self.players)
+        if not self._wildcard_evaluation_available():
+            return 0.0
+        current_players = self.wildcard_baseline or self.players
+        current = sum(self._points(player, "wildcard_expected_points") for player in current_players)
         if self.wildcard_squad and self.wildcard_squad.get("starting_xi"):
             proposed = sum(self._points(player, "wildcard_expected_points") for player in self.wildcard_squad["starting_xi"])
         elif self.all_players and self.budget is not None:
             squad = self.build_best_squad(self.all_players, self.budget, "wildcard_expected_points")
-            if squad:
+            if len(squad) == 15:
                 starters, _ = self.select_lineup(squad, "wildcard_expected_points")
                 proposed = sum(self._points(player, "wildcard_expected_points") for player in starters)
             else:
@@ -73,23 +91,38 @@ class ChipsOptimizer:
         else:
             proposed = current
         delta = max(0.0, proposed - current)
-        if delta <= 0:
-            return 0.0
-        relative_gain = delta / max(1.0, current)
-        if relative_gain > 3.5:
-            return 0.0
-        transfer_hit_savings = 4.0
-        time_decay_value = 2.0
-        dynamic_value = delta * 0.18 + transfer_hit_savings + time_decay_value
-        return round(min(dynamic_value, 18.0), 2)
+        return round(delta, 2)
+
+    def _wildcard_evaluation_available(self, proposed_squad=None):
+        current_players = self.wildcard_baseline or self.players
+        if not current_players or not all(
+            player.get("wildcard_projection_available")
+            and float(player.get("wildcard_confidence", 0) or 0) >= 1.0
+            for player in current_players
+        ):
+            return False
+        proposed_squad = proposed_squad or self.wildcard_squad or self._chip_squad("wildcard_expected_points")
+        return bool(
+            proposed_squad
+            and self._has_complete_wildcard_projections(proposed_squad.get("starting_xi", []))
+        )
+
+    @staticmethod
+    def _has_complete_wildcard_projections(players):
+        return bool(players) and all(
+            player.get("wildcard_projection_available")
+            and float(player.get("wildcard_confidence", 0) or 0) >= 1.0
+            for player in players
+        )
 
     def _dynamic_fh_value(self):
-        current = sum(self._points(player) for player in self.players)
+        current_players = self.free_hit_baseline or self.players
+        current = sum(self._points(player) for player in current_players)
         if self.free_hit_squad and self.free_hit_squad.get("starting_xi"):
             proposed = sum(self._points(player) for player in self.free_hit_squad["starting_xi"])
         elif self.all_players and self.budget is not None:
             squad = self.build_best_squad(self.all_players, self.budget)
-            if squad:
+            if len(squad) == 15:
                 starters, _ = self.select_lineup(squad)
                 proposed = sum(self._points(player) for player in starters)
             else:
@@ -97,20 +130,12 @@ class ChipsOptimizer:
         else:
             proposed = current
         delta = max(0.0, proposed - current)
-        if delta <= 0:
-            return 0.0
-        relative_gain = delta / max(1.0, current)
-        if relative_gain > 2.0:
-            return 0.0
-        return round(min(delta * 0.22 + 2.0, 14.0), 2)
+        return round(delta, 2)
 
     def _dynamic_tc_value(self, captain):
         if captain is None:
             return 0.0
-        base = self._points(captain)
-        extra_fixture_points = float(captain.get("double_gameweek_expected_points", 0) or 0)
-        availability = max(0.0, min(1.0, float(captain.get("availability", 1) or 0)))
-        return round(max(0.0, base * availability + extra_fixture_points), 2)
+        return round(max(0.0, self._points(captain)), 2)
 
     def _dynamic_bb_value(self):
         if not self.bench:
@@ -205,12 +230,7 @@ class ChipsOptimizer:
 
     @staticmethod
     def captain_score(player):
-        distribution = player.get("distribution") or {}
-        distribution_mean = distribution.get("mean")
-        projected = float(player.get("expected_points", 0) or 0)
-        if distribution_mean is None:
-            return projected
-        return (projected + float(distribution_mean)) / 2
+        return float(player.get("expected_points", 0) or 0)
 
 
 Chips = ChipsOptimizer
