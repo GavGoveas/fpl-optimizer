@@ -55,8 +55,14 @@ def format_recommendation(recommendation):
         else:
             strategy = "USE FREE TRANSFER ONLY"
         lines.append(f"Transfer strategy: {strategy}")
+    lines.extend(["", "Transfer List:"])
+    if chip in {"FH", "WC"} and chip_squad:
+        lines.append(f"Apply the proposed {chip} squad below; do not apply separate transfers")
+    elif transfer.get("transfers"):
         for item in transfer["transfers"]:
             lines.append(f"- {item['player_out']['name']} -> {item['player_in']['name']} ({item['gain']:.1f} projected points)")
+    else:
+        lines.append("- No transfers recommended")
     if transfer.get("hit_count", 0):
         hit_label = (
             "Separate transfer-only plan (not applied)"
@@ -167,7 +173,8 @@ def format_recommendation(recommendation):
                     evaluation = f"{gain:.1f} projected points this GW"
             lines.append(f"- {chip_name}: {availability}; {evaluation}")
     if chip:
-        lines.append(f"USE {chip} because {chip_reason}")
+        strategy_label = "BB/TC Strategy" if chip in {"BB", "TC"} else "Chip strategy"
+        lines.append(f"{strategy_label}: USE {chip} because {chip_reason}")
         chip_squad = recommendation["chips"].get("opportunities", {}).get(chip, {}).get("squad")
         if chip in {"FH", "WC"} and chip_squad:
             persistence = recommendation["chips"]["opportunities"][chip].get("persistence")
@@ -184,7 +191,7 @@ def format_recommendation(recommendation):
         elif opportunities:
             lines.append(f"No chip recommended: {chip_reason}")
     else:
-        lines.append(f"DO NOT USE ANY CHIP because {chip_reason}")
+        lines.append(f"Chip strategy: DO NOT USE ANY CHIP because {chip_reason}")
     sources = recommendation.get("sources", [])
     if sources:
         lines.append("Data sources: " + ", ".join(sources))

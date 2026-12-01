@@ -848,6 +848,46 @@ def test_message_includes_captain_candidates():
     assert "Captain candidates: Saka (8.4)" in message
 
 
+def test_message_uses_transfer_list_and_dynamic_chip_strategy_template():
+    message = format_recommendation({
+        "gameweek": 6,
+        "free_transfers": 0,
+        "transfers": {
+            "should_take_hits": True,
+            "transfers": [{
+                "player_out": {"name": "Cole Palmer"},
+                "player_in": {"name": "Kevin Schade"},
+                "gain": 6.5,
+            }],
+            "hit_count": 1,
+            "hit_cost": 4,
+            "net_gain": 2.5,
+        },
+        "starting_xi": [],
+        "bench": [],
+        "chips": {
+            "use_chip": "BB",
+            "recommendation": {
+                "reason": "dynamic model values BB above the scenario-adjusted alternative",
+            },
+            "opportunities": {
+                "BB": {
+                    "available": True,
+                    "evaluation_available": True,
+                    "expected_gain": 13.6,
+                },
+            },
+        },
+    })
+
+    assert "Transfer strategy: TAKE HITS" in message
+    assert "\nTransfer List:\n- Cole Palmer -> Kevin Schade (6.5 projected points)" in message
+    assert (
+        "BB/TC Strategy: USE BB because dynamic model values BB "
+        "above the scenario-adjusted alternative"
+    ) in message
+
+
 def test_message_includes_budget_hits_availability_fdr_and_chip_assessments():
     message = format_recommendation({
         "gameweek": 5,
