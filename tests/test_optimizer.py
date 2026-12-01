@@ -78,5 +78,14 @@ class TestOptimizer(unittest.TestCase):
 
         assert optimizer.recommend_single_transfer() is not None
 
+    def test_transfer_affordability_prefers_official_selling_price(self):
+        optimizer = TransferOptimizer(
+            squad=[{"id": 1, "position": "MID", "price": 5.3, "selling_price": 5.1, "expected_points": 2}],
+            players=[{"id": 2, "position": "MID", "price": 5.2, "expected_points": 8}],
+            bank=0,
+        )
+
+        assert optimizer.recommend_single_transfer() is None
+
 if __name__ == '__main__':
     unittest.main()

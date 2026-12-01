@@ -15,6 +15,16 @@ class TransferOptimizer:
         current_tenths = int(round(current_price * 10))
         return (purchase_tenths + (current_tenths - purchase_tenths) // 2) / 10
 
+    @classmethod
+    def _selling_price(cls, player):
+        selling_price = player.get("selling_price")
+        if selling_price is not None:
+            return float(selling_price)
+        purchase_price = player.get("purchase_price")
+        if purchase_price is None:
+            purchase_price = player["price"]
+        return cls.calculate_selling_price(purchase_price, player["price"])
+
     @staticmethod
     def _points(player):
         return float(player.get("expected_points", player.get("projection", 0)))
@@ -40,9 +50,7 @@ class TransferOptimizer:
         for pair in self._candidate_pairs():
             outgoing = pair["player_out"]
             incoming = pair["player_in"]
-            selling_price = self.calculate_selling_price(
-                outgoing.get("purchase_price", outgoing["price"]), outgoing["price"]
-            )
+            selling_price = self._selling_price(outgoing)
             if float(incoming["price"]) > selling_price + self.bank:
                 continue
             outgoing_team = outgoing.get("team")
@@ -70,9 +78,7 @@ class TransferOptimizer:
                 continue
             outgoing = pair["player_out"]
             incoming = pair["player_in"]
-            selling_price = self.calculate_selling_price(
-                outgoing.get("purchase_price", outgoing["price"]), outgoing["price"]
-            )
+            selling_price = self._selling_price(outgoing)
             if incoming_total + float(incoming["price"]) > outgoing_total + selling_price + self.bank:
                 continue
             if incoming.get("team") != outgoing.get("team") and team_counts.get(incoming.get("team"), 0) >= 3:

@@ -107,6 +107,25 @@ def test_manager_picks_do_not_hide_non_404_fpl_errors():
         raise AssertionError("Expected the original non-404 FPL error")
 
 
+def test_pick_prices_accept_official_selling_price_without_purchase_price():
+    purchase_prices, selling_prices = RecommendationService._pick_prices(
+        [{"element": 7, "selling_price": 51}],
+        source_gameweek=12,
+    )
+
+    assert purchase_prices == {}
+    assert selling_prices == {7: 5.1}
+
+
+def test_pick_prices_fail_when_fpl_omits_both_cost_fields():
+    try:
+        RecommendationService._pick_prices([{"element": 7}], source_gameweek=12)
+    except ValueError as error:
+        assert "purchase and selling prices" in str(error)
+    else:
+        raise AssertionError("Expected missing pick prices to be reported")
+
+
 def test_current_gameweek_prefers_next_event_over_current():
     client = FPLAPI(
         base_url="https://fpl.test",

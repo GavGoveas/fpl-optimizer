@@ -46,7 +46,7 @@ class RecommendationService:
             history,
         )
         picks = picks_data["picks"]
-        purchase_prices = {pick["element"]: pick["purchase_price"] / 10 for pick in picks}
+        purchase_prices, selling_prices = self._pick_prices(picks, source_gameweek)
         team_value_tenths = manager.get("value")
         if team_value_tenths is None:
             team_value_tenths = manager.get("last_deadline_value")
@@ -99,12 +99,11 @@ class RecommendationService:
         squad = []
         for pick in picks:
             player = by_id[pick["element"]]
-            player["purchase_price"] = purchase_prices.get(player["id"], player["price"])
+            player["purchase_price"] = purchase_prices.get(player["id"])
+            if player["id"] in selling_prices:
+                player["selling_price"] = selling_prices[player["id"]]
             squad.append(player)
-        squad_sell_value = sum(
-            TransferOptimizer.calculate_selling_price(player["purchase_price"], player["price"])
-            for player in squad
-        )
+        squad_sell_value = sum(TransferOptimizer._selling_price(player) for player in squad)
         budget = squad_sell_value + bank
         squad_ids = {player["id"] for player in squad}
         players = [player for player in by_id.values() if player["id"] not in squad_ids]
@@ -245,6 +244,30 @@ class RecommendationService:
         raise RuntimeError(
             f"FPL has not published GW {target_gameweek} picks and no earlier non-Free-Hit squad was available"
         ) from target_error
+
+    @staticmethod
+    def _pick_prices(picks, source_gameweek):
+        purchase_prices = {}
+        selling_prices = {}
+        missing_prices = []
+        for pick in picks:
+            element = pick.get("element")
+            purchase_price = pick.get("purchase_price")
+            selling_price = pick.get("selling_price")
+            if element is None:
+                raise ValueError(f"FPL GW {source_gameweek} pick is missing its player ID")
+            if purchase_price is not None:
+                purchase_prices[element] = float(purchase_price) / 10
+            if selling_price is not None:
+                selling_prices[element] = float(selling_price) / 10
+            if purchase_price is None and selling_price is None:
+                missing_prices.append(element)
+        if missing_prices:
+            raise ValueError(
+                f"FPL GW {source_gameweek} picks are missing purchase and selling prices "
+                f"for player IDs: {', '.join(map(str, missing_prices))}"
+            )
+        return purchase_prices, selling_prices
 
     @classmethod
     def _available_chips(cls, chip_rules, history, gameweek):
