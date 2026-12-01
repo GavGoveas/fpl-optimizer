@@ -138,14 +138,24 @@ class RecommendationService:
         max_free_transfers = FPLAPI.free_transfer_cap(bootstrap)
         current_free_transfers = self.fpl.remaining_free_transfers(history, gameweek, max_free_transfers)
         free_transfers = current_free_transfers
-        transfer_analysis = TransferOptimizer(
+        transfer_optimizer = TransferOptimizer(
             squad=squad,
             players=players,
             bank=bank,
             free_transfers=free_transfers,
             team_limit=fpl_rules["team_limit"],
             transfer_limit=fpl_rules["transfer_limit"],
-        ).analyze_transfer_hits()
+        )
+        transfer_analysis = transfer_optimizer.analyze_transfer_hits()
+        external_player_stats_available = bool(enrichment["fbref"]) or bool(
+            enrichment["understat"].get("players")
+        )
+        transfer_analysis = self._defer_unverified_hits(
+            transfer_optimizer,
+            transfer_analysis,
+            free_transfers,
+            external_player_stats_available,
+        )
         transfer_squad = self._apply_transfers(squad, transfer_analysis["transfers"])
         starting, bench = ChipsOptimizer.select_lineup(
             transfer_squad, rules=fpl_rules["squad"]
@@ -245,6 +255,23 @@ class RecommendationService:
         if not recommendation["validation"]["valid"]:
             raise ValueError("Recommendation validation failed: " + "; ".join(recommendation["validation"]["errors"]))
         return recommendation
+
+    @staticmethod
+    def _defer_unverified_hits(optimizer, hit_plan, free_transfers, external_stats_available):
+        if not hit_plan.get("hit_count") or external_stats_available:
+            return hit_plan
+        safe_plan = optimizer.analyze_transfer_hits(max_transfers=free_transfers)
+        safe_plan["deferred_hit_plan"] = {
+            "transfer_count": hit_plan["transfer_count"],
+            "hit_count": hit_plan["hit_count"],
+            "hit_cost": hit_plan["hit_cost"],
+            "net_gain": hit_plan["net_gain"],
+        }
+        safe_plan["hit_plan_deferred_reason"] = (
+            "no independent player-stat feed was available to validate the one-gameweek "
+            "FPL projection; additional transfers would incur unverified hits"
+        )
+        return safe_plan
 
     @classmethod
     def _manager_picks(cls, fpl, manager_id, target_gameweek, bootstrap, history):

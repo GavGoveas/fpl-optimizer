@@ -42,7 +42,13 @@ def format_recommendation(recommendation):
     if chip in {"FH", "WC"} and chip_squad:
         lines.append(f"Transfer strategy: USE {chip}; do not apply the separate hit list")
     else:
-        if not transfer.get("transfers"):
+        if transfer.get("hit_plan_deferred_reason"):
+            strategy = (
+                "USE FREE TRANSFER ONLY; extra hits withheld"
+                if transfer.get("transfers")
+                else "HOLD TRANSFERS; extra hits withheld"
+            )
+        elif not transfer.get("transfers"):
             strategy = "HOLD TRANSFERS; no move is necessary"
         elif transfer["should_take_hits"]:
             strategy = "TAKE HITS"
@@ -61,6 +67,14 @@ def format_recommendation(recommendation):
             f"{hit_label}: {transfer['hit_count']} x 4 = {transfer.get('hit_cost', transfer['hit_count'] * 4)} points; "
             f"net projected gain: {transfer.get('net_gain', 0):.1f}"
         )
+    deferred_hit_plan = transfer.get("deferred_hit_plan")
+    if deferred_hit_plan:
+        lines.append(
+            f"Unapplied hit alternative: {deferred_hit_plan['transfer_count']} transfers, "
+            f"{deferred_hit_plan['hit_count']} hits ({deferred_hit_plan['hit_cost']} points); "
+            f"model-only net gain: {deferred_hit_plan['net_gain']:.1f} points this GW"
+        )
+        lines.append(f"Hits withheld: {transfer['hit_plan_deferred_reason']}")
     captain = recommendation.get("captain", {})
     vice_captain = recommendation.get("vice_captain", {})
     if chip_squad:

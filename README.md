@@ -15,7 +15,13 @@ manager's current or upcoming gameweek and sends it to Telegram.
   available. Optional Odds API scorer markets and RSS/Gemini availability
   analysis are included when configured.
 - Produces multi-gameweek estimates from FPL minutes, points, and expected-goal
-  history, with available FBRef/Understat rates and opponent xGA.
+  history, with available FBRef/Understat rates and opponent xGA. FPL's
+  official expected points, xG, and xA remain the fallback when optional feeds
+  are unavailable.
+- When neither FBRef nor Understat supplies player stats, uses the best
+  available free-transfer plan and withholds point hits based only on
+  single-gameweek FPL projections. Any withheld hit estimate is labeled as
+  model-only and is not included in the recommended squad.
 - Evaluates chips independently. Wildcard evaluation is withheld when the
   required multi-gameweek forecasts do not have complete coverage.
 - Selects the available, evaluable chip with the largest positive estimate.
@@ -52,4 +58,7 @@ recommendation**, and choose **Run workflow**. The scheduled run is Friday at
 Understat and FBRef availability depends on their upstream services. FBRef may
 deny automated requests, and Understat may return an unavailable page instead
 of data. These failures are reported; the workflow continues using available
-FPL data and does not treat missing provider data as present.
+FPL data and does not treat missing provider data as present. Public FotMob and
+SofaScore endpoints returned HTTP 404 and 403 respectively in live checks,
+and the Premier League public stats endpoint did not return player xG/xA data;
+these are not treated as verified substitutes.

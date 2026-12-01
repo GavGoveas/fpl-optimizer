@@ -7,6 +7,7 @@ from src.data.odds_api import OddsAPI
 from src.notifications.whatsapp import format_recommendation
 from src.config import Settings
 from src.recommendations import RecommendationService
+from src.optimizer.transfers import TransferOptimizer
 
 
 class _FakeSession:
@@ -579,6 +580,69 @@ def test_message_explains_deferred_chip_choice():
     })
 
     assert "DO NOT USE ANY CHIP because chip choice deferred because" in message
+
+
+def test_hit_safeguard_uses_free_transfer_without_independent_player_stats():
+    optimizer = TransferOptimizer(
+        squad=[
+            {"id": 1, "position": "MID", "price": 5, "expected_points": 1},
+            {"id": 2, "position": "DEF", "price": 5, "expected_points": 1},
+        ],
+        players=[
+            {"id": 3, "position": "MID", "price": 5, "expected_points": 10},
+            {"id": 4, "position": "DEF", "price": 5, "expected_points": 9},
+        ],
+        free_transfers=1,
+    )
+    raw_hit_plan = optimizer.analyze_transfer_hits()
+
+    guarded_plan = RecommendationService._defer_unverified_hits(
+        optimizer,
+        raw_hit_plan,
+        free_transfers=1,
+        external_stats_available=False,
+    )
+
+    assert raw_hit_plan["hit_count"] == 1
+    assert guarded_plan["hit_count"] == 0
+    assert guarded_plan["transfer_count"] == 1
+    assert guarded_plan["deferred_hit_plan"]["net_gain"] == 13
+    assert "no independent player-stat feed" in guarded_plan["hit_plan_deferred_reason"]
+    assert RecommendationService._defer_unverified_hits(
+        optimizer,
+        raw_hit_plan,
+        free_transfers=1,
+        external_stats_available=True,
+    ) is raw_hit_plan
+
+
+def test_message_explains_hit_safeguard():
+    message = format_recommendation({
+        "gameweek": 13,
+        "free_transfers": 1,
+        "transfers": {
+            "should_take_hits": False,
+            "transfers": [{
+                "player_out": {"name": "Out"},
+                "player_in": {"name": "In"},
+                "gain": 7.3,
+            }],
+            "deferred_hit_plan": {
+                "transfer_count": 5,
+                "hit_count": 4,
+                "hit_cost": 16,
+                "net_gain": 13.3,
+            },
+            "hit_plan_deferred_reason": "no independent player-stat feed was available",
+        },
+        "starting_xi": [],
+        "bench": [],
+        "chips": {},
+    })
+
+    assert "USE FREE TRANSFER ONLY; extra hits withheld" in message
+    assert "model-only net gain: 13.3 points this GW" in message
+    assert "no independent player-stat feed was available" in message
 
 
 def test_transfer_plan_is_applied_before_lineup_selection():
