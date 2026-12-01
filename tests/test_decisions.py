@@ -104,6 +104,124 @@ def test_chip_optimizer_does_not_recommend_zero_gain():
     assert "positive projected gain" in result["recommendation"]["reason"]
 
 
+def test_chip_schedule_uses_current_chip_now_and_reserves_future_opportunity():
+    positions = ["GKP", "GKP"] + ["DEF"] * 5 + ["MID"] * 5 + ["FWD"] * 3
+    squad = []
+    pool = []
+    for index, position in enumerate(positions):
+        current = {
+            "id": index + 1,
+            "name": f"Current {index + 1}",
+            "position": position,
+            "team": index // 3 + 1,
+            "price": 5,
+            "expected_points": 8 if index == 0 else 3,
+            "expected_points_by_event": {
+                str(event): (
+                    (8 if index == 0 else 3)
+                    if event == 13
+                    else 1
+                )
+                for event in range(13, 20)
+            },
+        }
+        alternative = {
+            "id": index + 16,
+            "name": f"Alternative {index + 1}",
+            "position": position,
+            "team": index // 3 + 6,
+            "price": 5,
+            "expected_points": 2,
+            "expected_points_by_event": {
+                str(event): 2 if event == 13 else 10 if event == 14 else 1
+                for event in range(13, 20)
+            },
+        }
+        squad.append(current)
+        pool.extend((current, alternative))
+    rules = {
+        "squad_size": 15,
+        "starting_size": 11,
+        "position_quotas": {"GKP": 2, "DEF": 5, "MID": 5, "FWD": 3},
+        "position_play_limits": {
+            "GKP": (1, 1),
+            "DEF": (3, 5),
+            "MID": (2, 5),
+            "FWD": (1, 3),
+        },
+        "team_limit": 3,
+    }
+    starters, bench = ChipsOptimizer.select_lineup(squad, rules=rules)
+    result = ChipsOptimizer(
+        starters,
+        bench,
+        available={"TC", "FH"},
+        all_players=pool,
+        budget=75,
+        free_hit_baseline=starters,
+        rules=rules,
+        current_gameweek=13,
+        chip_windows={
+            "TC": {
+                "start_event": 1,
+                "stop_event": 19,
+                "remaining_uses": 1,
+            },
+            "FH": {
+                "start_event": 1,
+                "stop_event": 19,
+                "remaining_uses": 1,
+            },
+        },
+    ).recommend_chip_usage()
+
+    assert result["use_chip"] == "TC"
+    assert [(item["gameweek"], item["chip"]) for item in result["schedule"]] == [
+        (13, "TC"),
+        (14, "FH"),
+    ]
+
+
+def test_chip_schedule_defers_when_forecasts_do_not_cover_expiry_window():
+    current = {
+        "id": 1,
+        "expected_points": 8,
+        "wildcard_expected_points": 10,
+        "wildcard_projection_available": True,
+        "wildcard_confidence": 1.0,
+        "expected_points_by_event": {"13": 8},
+    }
+    optimizer = ChipsOptimizer(
+        [current],
+        available={"FH", "WC"},
+        all_players=[current],
+        free_hit_squad={"starting_xi": [{"expected_points": 25}]},
+        wildcard_squad={
+            "starting_xi": [{
+                "wildcard_expected_points": 60,
+                "wildcard_projection_available": True,
+                "wildcard_confidence": 1.0,
+            }]
+        },
+        free_hit_baseline=[current],
+        wildcard_baseline=[current],
+        current_gameweek=13,
+        chip_windows={
+            chip: {
+                "start_event": 1,
+                "stop_event": 19,
+                "remaining_uses": 1,
+            }
+            for chip in ("FH", "WC")
+        },
+    )
+
+    result = optimizer.recommend_chip_usage()
+
+    assert result["use_chip"] is None
+    assert "complete per-gameweek projections" in result["recommendation"]["reason"]
+
+
 def test_chip_optimizer_defers_positive_estimates_with_different_horizons():
     current = {
         "expected_points": 5,

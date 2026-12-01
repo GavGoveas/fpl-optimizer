@@ -214,6 +214,20 @@ def test_chip_availability_uses_fpl_chip_windows_and_history():
 
     assert RecommendationService._available_chips(rules, history, 15) == set()
     assert RecommendationService._available_chips(rules, history, 20) == {"WC"}
+    first_window = RecommendationService._available_chip_windows(rules, history, 15)
+    second_window = RecommendationService._available_chip_windows(rules, history, 20)
+    assert first_window["WC"] == {
+        "start_event": 1,
+        "stop_event": 19,
+        "remaining_uses": 0,
+        "next_start_event": 20,
+    }
+    assert second_window["WC"] == {
+        "start_event": 20,
+        "stop_event": 38,
+        "remaining_uses": 1,
+        "next_start_event": None,
+    }
 
 
 def test_external_injury_records_match_exact_player_names():
@@ -561,6 +575,39 @@ def test_message_states_wildcard_evaluation_horizon():
     })
 
     assert "WC: available; 76.2 projected points over 10 GWs" in message
+
+
+def test_message_shows_chip_expiry_and_expiry_aware_schedule():
+    message = format_recommendation({
+        "gameweek": 13,
+        "free_transfers": 1,
+        "transfers": {"should_take_hits": False, "transfers": []},
+        "starting_xi": [],
+        "bench": [],
+        "chips": {
+            "use_chip": "TC",
+            "recommendation": {"reason": "expiry-aware schedule"},
+            "chip_windows": {
+                "FH": {
+                    "start_event": 1,
+                    "stop_event": 19,
+                    "remaining_uses": 1,
+                    "next_start_event": 20,
+                }
+            },
+            "schedule": [
+                {"chip": "TC", "gameweek": 13, "expected_gain": 8.0, "horizon_gameweeks": 1},
+                {"chip": "FH", "gameweek": 14, "expected_gain": 18.0, "horizon_gameweeks": 1},
+            ],
+            "opportunities": {
+                "TC": {"available": True, "evaluation_available": True, "expected_gain": 8.0},
+            },
+        },
+    })
+
+    assert "FH through GW 19 (1 use(s) left); next window starts GW 20" in message
+    assert "Expiry-aware chip schedule: TC GW 13 (8.0 pts this GW); FH GW 14 (18.0 pts this GW)" in message
+    assert "future transfers and chip interactions are not modeled" in message
 
 
 def test_message_explains_deferred_chip_choice():

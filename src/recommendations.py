@@ -168,7 +168,14 @@ class RecommendationService:
             "wildcard_expected_points",
             fpl_rules["squad"],
         )
-        available_chips = self._available_chips(bootstrap.get("chips", []), history, gameweek)
+        chip_windows = self._available_chip_windows(
+            bootstrap.get("chips", []), history, gameweek
+        )
+        available_chips = {
+            chip
+            for chip, window in chip_windows.items()
+            if window["remaining_uses"] > 0
+        }
         all_players = list(by_id.values())
         chip_optimizer = ChipsOptimizer(
             starting,
@@ -179,6 +186,8 @@ class RecommendationService:
             free_hit_baseline=current_starting,
             wildcard_baseline=current_wildcard_starting,
             rules=fpl_rules["squad"],
+            current_gameweek=gameweek,
+            chip_windows=chip_windows,
         )
         free_hit_squad = chip_optimizer.build_chip_squad("expected_points")
         wildcard_squad = chip_optimizer.build_chip_squad("wildcard_expected_points")
@@ -372,9 +381,17 @@ class RecommendationService:
 
     @classmethod
     def _available_chips(cls, chip_rules, history, gameweek):
-        available = set()
+        windows = cls._available_chip_windows(chip_rules, history, gameweek)
+        return {
+            chip for chip, window in windows.items()
+            if window["remaining_uses"] > 0
+        }
+
+    @classmethod
+    def _available_chip_windows(cls, chip_rules, history, gameweek):
+        windows = {}
         if not isinstance(chip_rules, list):
-            return available
+            return windows
         history_chips = history.get("chips", [])
         for rule in chip_rules:
             chip_name = "".join(character for character in str(rule.get("name", "")).lower() if character.isalnum())
@@ -393,9 +410,39 @@ class RecommendationService:
                 if "".join(character for character in str(chip.get("name", "")).lower() if character.isalnum()) == chip_name
                 and start_event <= int(chip.get("event", 0)) <= stop_event
             )
-            if used < int(rule.get("number", 0)):
-                available.add(chip_code)
-        return available
+            remaining = max(0, int(rule.get("number", 0)) - used)
+            future_starts = [
+                int(other.get("start_event"))
+                for other in chip_rules
+                if isinstance(other, dict)
+                and "".join(
+                    character
+                    for character in str(other.get("name", "")).lower()
+                    if character.isalnum()
+                ) == chip_name
+                and other.get("start_event") is not None
+                and int(other["start_event"]) > stop_event
+            ]
+            window = windows.setdefault(
+                chip_code,
+                {
+                    "start_event": start_event,
+                    "stop_event": stop_event,
+                    "remaining_uses": 0,
+                    "next_start_event": None,
+                },
+            )
+            window["start_event"] = min(window["start_event"], start_event)
+            window["stop_event"] = max(window["stop_event"], stop_event)
+            window["remaining_uses"] += remaining
+            if future_starts:
+                next_start = min(future_starts)
+                if (
+                    window["next_start_event"] is None
+                    or next_start < window["next_start_event"]
+                ):
+                    window["next_start_event"] = next_start
+        return windows
 
     @classmethod
     def validate_recommendation(cls, recommendation, fixtures, bootstrap, fpl_rules=None):

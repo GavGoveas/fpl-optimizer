@@ -1,5 +1,9 @@
+import math
+from functools import lru_cache
+
+
 class ChipsOptimizer:
-    def __init__(self, players=None, bench=None, free_hit_gain=0.0, wildcard_gain=0.0, available=None, minimum_gain=0.0, all_players=None, budget=None, free_hit_squad=None, wildcard_squad=None, free_hit_baseline=None, wildcard_baseline=None, rules=None):
+    def __init__(self, players=None, bench=None, free_hit_gain=0.0, wildcard_gain=0.0, available=None, minimum_gain=0.0, all_players=None, budget=None, free_hit_squad=None, wildcard_squad=None, free_hit_baseline=None, wildcard_baseline=None, rules=None, current_gameweek=None, chip_windows=None):
         self.players = list(players or [])
         self.bench = list(bench or [])
         self.free_hit_gain = float(free_hit_gain)
@@ -13,6 +17,8 @@ class ChipsOptimizer:
         self.free_hit_baseline = list(free_hit_baseline or [])
         self.wildcard_baseline = list(wildcard_baseline or [])
         self.rules = rules or {}
+        self.current_gameweek = current_gameweek
+        self.chip_windows = dict(chip_windows or {})
 
     def recommend_chip_usage(self):
         captain = max(self.players, key=self._points, default=None)
@@ -51,6 +57,71 @@ class ChipsOptimizer:
         for chip, opportunity in opportunities.items():
             opportunity["expected_gain"] = round(opportunity["expected_gain"], 2)
             opportunity["available"] = chip in self.available
+            window = self.chip_windows.get(chip)
+            opportunity["window"] = dict(window) if window else None
+            opportunity["planned_gameweek"] = None
+            opportunity["planned_gain"] = None
+        schedule = None
+        if self.current_gameweek is not None and self.chip_windows:
+            schedule = self._plan_chip_schedule(opportunities)
+            if schedule is None:
+                return {
+                    "use_chip": None,
+                    "best_chip": None,
+                    "opportunities": opportunities,
+                    "recommendation": {
+                        "expected_gain": 0.0,
+                        "target": None,
+                        "reason": (
+                            "chip schedule deferred because complete per-gameweek "
+                            "projections do not cover the active chip windows through "
+                            "their expiry; keep the chips and recalculate when coverage "
+                            "is available"
+                        ),
+                    },
+                    "schedule": [],
+                    "chip_windows": self.chip_windows,
+                }
+        if schedule is not None:
+            for planned in schedule:
+                opportunity = opportunities[planned["chip"]]
+                opportunity["planned_gameweek"] = planned["gameweek"]
+                opportunity["planned_gain"] = planned["expected_gain"]
+            current_plan = next(
+                (planned for planned in schedule if planned["gameweek"] == self.current_gameweek),
+                None,
+            )
+            best_chip = current_plan["chip"] if current_plan else None
+            if current_plan:
+                recommendation = opportunities[best_chip]
+                recommendation["reason"] = (
+                    f"the expiry-aware schedule estimates {current_plan['expected_gain']:.1f} "
+                    f"points from using it in GW {self.current_gameweek}; "
+                    "the remaining chip schedule is shown below"
+                )
+            else:
+                next_plan = schedule[0] if schedule else None
+                if next_plan:
+                    reason = (
+                        f"hold this gameweek; the expiry-aware schedule places "
+                        f"{next_plan['chip']} in GW {next_plan['gameweek']} "
+                        f"({next_plan['expected_gain']:.1f} projected points)"
+                    )
+                else:
+                    reason = "hold this gameweek; no positive chip use is supported by the available projections"
+                recommendation = {
+                    "expected_gain": 0.0,
+                    "target": None,
+                    "reason": reason,
+                }
+            return {
+                "use_chip": best_chip,
+                "best_chip": best_chip,
+                "opportunities": opportunities,
+                "recommendation": recommendation,
+                "schedule": schedule,
+                "chip_windows": self.chip_windows,
+            }
         candidates = [
             chip for chip, opportunity in opportunities.items()
             if opportunity["available"]
@@ -95,7 +166,241 @@ class ChipsOptimizer:
                 "target": None,
                 "reason": reason,
             }
-        return {"use_chip": best_chip, "best_chip": best_chip, "opportunities": opportunities, "recommendation": recommendation}
+        return {
+            "use_chip": best_chip,
+            "best_chip": best_chip,
+            "opportunities": opportunities,
+            "recommendation": recommendation,
+            "schedule": [],
+            "chip_windows": self.chip_windows,
+        }
+
+    def _plan_chip_schedule(self, opportunities):
+        if not self.all_players:
+            return None
+        common_events = None
+        for player in self.all_players:
+            event_scores = player.get("expected_points_by_event")
+            if not isinstance(event_scores, dict):
+                return None
+            player_events = set()
+            for event in event_scores:
+                try:
+                    player_events.add(int(event))
+                except (TypeError, ValueError):
+                    continue
+            common_events = player_events if common_events is None else common_events & player_events
+        if not common_events or self.current_gameweek not in common_events:
+            return None
+
+        chip_codes = [
+            chip for chip in ("TC", "BB", "FH", "WC")
+            if chip in self.available
+            and chip in self.chip_windows
+            and opportunities[chip]["evaluation_available"]
+            and int(self.chip_windows[chip].get("remaining_uses", 0)) > 0
+        ]
+        if not chip_codes:
+            return []
+        latest_expiry = max(
+            int(self.chip_windows[chip]["stop_event"]) for chip in chip_codes
+        )
+        events = sorted(
+            event for event in common_events
+            if self.current_gameweek <= event <= latest_expiry
+        )
+        if not events:
+            return None
+        for chip in chip_codes:
+            stop_event = int(self.chip_windows[chip]["stop_event"])
+            if any(
+                event not in common_events
+                for event in range(self.current_gameweek, stop_event + 1)
+            ):
+                return None
+
+        event_values = {}
+        one_week_values = {}
+        for event in events:
+            if event != self.current_gameweek:
+                one_week_values[event] = self._one_week_chip_values(event)
+            for chip in chip_codes:
+                window = self.chip_windows[chip]
+                if not int(window["start_event"]) <= event <= int(window["stop_event"]):
+                    continue
+                if event == self.current_gameweek:
+                    gain = opportunities[chip]["expected_gain"]
+                elif chip == "WC":
+                    gain = self._wildcard_future_gain(event, sorted(common_events))
+                else:
+                    gain = one_week_values[event].get(chip)
+                if gain is None:
+                    continue
+                gain = float(gain)
+                if gain > 0 and gain >= self.minimum_gain:
+                    event_values[(chip, event)] = round(gain, 2)
+
+        capacities = tuple(
+            int(self.chip_windows[chip].get("remaining_uses", 0))
+            for chip in chip_codes
+        )
+
+        @lru_cache(maxsize=None)
+        def best_from(event_index, used):
+            if event_index >= len(events):
+                return 0.0, ()
+            best_gain, best_schedule = best_from(event_index + 1, used)
+            event = events[event_index]
+            for index, chip in enumerate(chip_codes):
+                if used[index] >= capacities[index]:
+                    continue
+                gain = event_values.get((chip, event))
+                if gain is None:
+                    continue
+                updated = list(used)
+                updated[index] += 1
+                future_gain, future_schedule = best_from(
+                    event_index + 1, tuple(updated)
+                )
+                total_gain = gain + future_gain
+                if total_gain > best_gain + 1e-9:
+                    best_gain = total_gain
+                    best_schedule = ((event, chip, gain),) + future_schedule
+            return best_gain, best_schedule
+
+        _, planned = best_from(0, tuple(0 for _ in chip_codes))
+        return [
+            {
+                "gameweek": event,
+                "chip": chip,
+                "expected_gain": gain,
+                "horizon_gameweeks": opportunities[chip]["horizon_gameweeks"]
+                if chip == "WC" and event == self.current_gameweek
+                else sum(
+                    event <= forecast_event < event + max(1, self._wildcard_horizon())
+                    for forecast_event in common_events
+                )
+                if chip == "WC"
+                else 1,
+            }
+            for event, chip, gain in planned
+        ]
+
+    def _one_week_chip_values(self, event):
+        roster = self._current_roster()
+        scored_roster = self._event_scored_players(roster, event)
+        scored_pool = self._event_scored_players(self.all_players, event)
+        if not scored_roster or not scored_pool:
+            return {}
+        if len(scored_roster) != self.rules.get("squad_size", 15):
+            return {}
+        starters, _ = self.select_lineup(
+            scored_roster, "_chip_event_points", self.rules
+        )
+        starter_points = sum(self._points(player, "_chip_event_points") for player in starters)
+        values = {
+            "TC": max(
+                (self._points(player, "_chip_event_points") for player in starters),
+                default=0.0,
+            ),
+            "BB": max(
+                0.0,
+                sum(self._points(player, "_chip_event_points") for player in scored_roster)
+                - starter_points,
+            ),
+        }
+        if self.budget is not None:
+            free_hit_squad = self.build_best_squad(
+                scored_pool, self.budget, "_chip_event_points", self.rules
+            )
+            if len(free_hit_squad) == self.rules.get("squad_size", 15):
+                free_hit_starters, _ = self.select_lineup(
+                    free_hit_squad, "_chip_event_points", self.rules
+                )
+                values["FH"] = max(
+                    0.0,
+                    sum(
+                        self._points(player, "_chip_event_points")
+                        for player in free_hit_starters
+                    )
+                    - starter_points,
+                )
+        return values
+
+    def _wildcard_future_gain(self, start_event, forecast_events):
+        horizon = max(1, self._wildcard_horizon())
+        events = [
+            event for event in forecast_events
+            if start_event <= event < start_event + horizon
+        ]
+        if not events or self.budget is None:
+            return None
+        aggregate_pool = []
+        for player in self.all_players:
+            scores = [self._event_score(player, event) for event in events]
+            if any(score is None for score in scores):
+                return None
+            candidate = dict(player)
+            candidate["_chip_window_points"] = sum(scores)
+            aggregate_pool.append(candidate)
+        squad = self.build_best_squad(
+            aggregate_pool, self.budget, "_chip_window_points", self.rules
+        )
+        if len(squad) != self.rules.get("squad_size", 15):
+            return None
+        baseline = self.wildcard_baseline or self._current_roster()
+        total_gain = 0.0
+        for event in events:
+            scored_squad = self._event_scored_players(squad, event)
+            scored_baseline = self._event_scored_players(baseline, event)
+            if not scored_squad or not scored_baseline:
+                return None
+            wildcard_starters, _ = self.select_lineup(
+                scored_squad, "_chip_event_points", self.rules
+            )
+            baseline_starters, _ = self.select_lineup(
+                scored_baseline, "_chip_event_points", self.rules
+            )
+            total_gain += sum(
+                self._points(player, "_chip_event_points")
+                for player in wildcard_starters
+            ) - sum(
+                self._points(player, "_chip_event_points")
+                for player in baseline_starters
+            )
+        return max(0.0, total_gain)
+
+    def _current_roster(self):
+        players_by_id = {}
+        for player in self.players + self.bench:
+            player_id = player.get("id")
+            key = player_id if player_id is not None else id(player)
+            players_by_id[key] = player
+        return list(players_by_id.values())
+
+    @classmethod
+    def _event_scored_players(cls, players, event):
+        scored = []
+        for player in players:
+            points = cls._event_score(player, event)
+            if points is None:
+                return None
+            candidate = dict(player)
+            candidate["_chip_event_points"] = points
+            scored.append(candidate)
+        return scored
+
+    @staticmethod
+    def _event_score(player, event):
+        event_scores = player.get("expected_points_by_event")
+        if not isinstance(event_scores, dict):
+            return None
+        value = event_scores.get(str(event), event_scores.get(event))
+        try:
+            points = float(value)
+        except (TypeError, ValueError):
+            return None
+        return points if math.isfinite(points) else None
 
     def _dynamic_wc_value(self):
         if not self._wildcard_evaluation_available():

@@ -118,6 +118,37 @@ def format_recommendation(recommendation):
             lines.append(f"- {player['name']}: {detail}")
     chip_reason = chip_data.get("recommendation", {}).get("reason", "no chip recommendation was generated")
     opportunities = chip_data.get("opportunities", {})
+    chip_windows = chip_data.get("chip_windows", {})
+    if chip_windows:
+        window_details = []
+        for chip_name in ("TC", "BB", "FH", "WC"):
+            window = chip_windows.get(chip_name)
+            if not window:
+                continue
+            detail = (
+                f"{chip_name} through GW {window['stop_event']} "
+                f"({window.get('remaining_uses', 0)} use(s) left)"
+            )
+            if window.get("next_start_event") is not None:
+                detail += f"; next window starts GW {window['next_start_event']}"
+            window_details.append(detail)
+        if window_details:
+            lines.append("Chip windows: " + " | ".join(window_details))
+    schedule = chip_data.get("schedule", [])
+    if schedule:
+        scheduled_uses = []
+        for planned in schedule:
+            horizon = planned.get("horizon_gameweeks", 1)
+            period = f"over {horizon} GWs" if horizon > 1 else "this GW"
+            scheduled_uses.append(
+                f"{planned['chip']} GW {planned['gameweek']} "
+                f"({planned['expected_gain']:.1f} pts {period})"
+            )
+        lines.append(
+            "Expiry-aware chip schedule: "
+            + "; ".join(scheduled_uses)
+            + " (based on the current squad; future transfers and chip interactions are not modeled)"
+        )
     if opportunities:
         lines.append("Chip evaluations:")
         for chip_name in ("TC", "BB", "FH", "WC"):

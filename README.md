@@ -22,12 +22,13 @@ manager's current or upcoming gameweek and sends it to Telegram.
   available free-transfer plan and withholds point hits based only on
   single-gameweek FPL projections. Any withheld hit estimate is labeled as
   model-only and is not included in the recommended squad.
-- Evaluates chips independently. Wildcard evaluation is withheld when the
-  required multi-gameweek forecasts do not have complete coverage.
-- Selects the available, evaluable chip with the largest positive estimate.
-  Wildcard gains cover `WILDCARD_HORIZON` gameweeks; other chip gains cover the
-  current gameweek. There is no fixed 4-point cutoff, and future chip
-  opportunities are not modeled.
+- Evaluates chips independently, then schedules available uses within the
+  active chip windows from the FPL API. The schedule allows at most one chip
+  per gameweek and is withheld when per-gameweek forecasts do not cover the
+  remaining active windows through expiry. Wildcard gains cover the configured
+  multi-gameweek horizon; other chip gains cover one gameweek. Future plans use
+  the current squad, so later transfers and interactions between chips are not
+  modeled. There is no fixed 4-point cutoff.
 - Reports provider failures instead of substituting synthetic player data.
 
 ## Setup
