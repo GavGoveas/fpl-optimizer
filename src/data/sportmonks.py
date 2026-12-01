@@ -10,7 +10,7 @@ class SportMonks:
     PREMIER_LEAGUE_ID = 8
     STATISTIC_TYPES = {"minutes": 119, "starts": 322, "xg": 5304}
     PAGE_SIZE = 50
-    MAX_PAGES = 30
+    MAX_TEAM_PAGES = 10
 
     def __init__(self, api_token=None, base_url=None, league_id=None, session=None):
         self.api_token = (api_token or os.getenv("SPORTMONKS_API_TOKEN", "")).strip()
@@ -51,8 +51,11 @@ class SportMonks:
             raise ValueError("SportMonks did not return the current Premier League season")
 
         fpl_names = self._fpl_names(fpl_players)
-        provider_players = self._season_players(season_id)
-        players = self._match_players(provider_players, fpl_names, season_id)
+        team_ids = self._season_team_ids(season_id)
+        players = {}
+        for team_id in team_ids:
+            squad = self._team_season_squad(season_id, team_id)
+            self._merge_squad_players(players, squad, fpl_names)
         xg_player_count = sum("xG_per90" in stats for stats in players.values())
         return {
             "season_id": season_id,
@@ -61,33 +64,41 @@ class SportMonks:
             "xg_player_count": xg_player_count,
         }
 
-    def _season_players(self, season_id):
-        filters = (
-            f"playerStatisticSeasons:{season_id};"
-            "playerStatisticDetailTypes:"
-            + ",".join(str(type_id) for type_id in self.STATISTIC_TYPES.values())
-        )
-        base_params = {
-            "include": "statistics.details",
-            "filters": filters,
-            "per_page": self.PAGE_SIZE,
-        }
-        players = []
-        for page in range(1, self.MAX_PAGES + 1):
-            params = {**base_params, "page": page}
-            response = self._get("players", params=params)
-            page_players = response.get("data")
-            if not isinstance(page_players, list):
-                raise ValueError("SportMonks player response is missing its data list")
-            players.extend(player for player in page_players if isinstance(player, dict))
+    def _season_team_ids(self, season_id):
+        team_ids = []
+        for page in range(1, self.MAX_TEAM_PAGES + 1):
+            response = self._get(
+                f"teams/seasons/{season_id}",
+                params={"per_page": self.PAGE_SIZE, "page": page},
+            )
+            teams = response.get("data")
+            if not isinstance(teams, list):
+                raise ValueError("SportMonks team response is missing its data list")
+            team_ids.extend(
+                team["id"]
+                for team in teams
+                if isinstance(team, dict) and team.get("id") is not None
+            )
             pagination = response.get("pagination")
             if not isinstance(pagination, dict):
-                raise ValueError("SportMonks player response is missing pagination metadata")
+                raise ValueError("SportMonks team response is missing pagination metadata")
             if not pagination.get("has_more"):
-                return players
-        raise RuntimeError(
-            f"SportMonks player pagination exceeded {self.MAX_PAGES} pages"
+                return team_ids
+        raise RuntimeError(f"SportMonks team pagination exceeded {self.MAX_TEAM_PAGES} pages")
+
+    def _team_season_squad(self, season_id, team_id):
+        response = self._get(
+            f"squads/seasons/{season_id}/teams/{team_id}",
+            params={
+                "include": "player;details",
+                "filters": "playerstatisticdetailTypes:"
+                + ",".join(str(type_id) for type_id in self.STATISTIC_TYPES.values()),
+            },
         )
+        squad = response.get("data")
+        if not isinstance(squad, list):
+            raise ValueError("SportMonks squad response is missing its data list")
+        return squad
 
     def _get(self, path, *, params=None):
         response = self.session.get(
@@ -95,7 +106,21 @@ class SportMonks:
             params=params,
             timeout=20,
         )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as error:
+            try:
+                error_payload = response.json()
+            except ValueError:
+                error_payload = {}
+            if isinstance(error_payload, dict):
+                detail = error_payload.get("errors") or error_payload.get("message")
+                if detail:
+                    raise requests.HTTPError(
+                        f"SportMonks HTTP {response.status_code}: {str(detail)[:500]}",
+                        response=response,
+                    ) from error
+            raise
         payload = response.json()
         if not isinstance(payload, dict):
             raise ValueError("SportMonks returned a non-object JSON response")
@@ -104,9 +129,13 @@ class SportMonks:
         return payload
 
     @classmethod
-    def _match_players(cls, provider_players, fpl_names, season_id):
-        matched = {}
-        for provider_player in provider_players:
+    def _merge_squad_players(cls, matched, squad, fpl_names):
+        for squad_entry in squad:
+            if not isinstance(squad_entry, dict):
+                continue
+            provider_player = squad_entry.get("player")
+            if not isinstance(provider_player, dict):
+                continue
             name_keys = {
                 cls._normalize_name(provider_player.get("name")),
                 cls._normalize_name(
@@ -121,48 +150,45 @@ class SportMonks:
             }
             if len(matches) != 1:
                 continue
+
             fpl_name = matches.pop()
-            metrics = cls._player_metrics(provider_player, season_id)
-            if metrics:
-                matched[fpl_name] = metrics
-        return matched
+            metrics = cls._squad_metrics(squad_entry.get("details"))
+            if not metrics:
+                continue
+            existing = matched.setdefault(fpl_name, {})
+            for key, value in metrics.items():
+                existing[key] = existing.get(key, 0.0) + value
+            minutes = existing.get("minutes")
+            xg = existing.get("xG")
+            if minutes and xg is not None:
+                existing["xG_per90"] = xg * 90 / minutes
 
     @classmethod
-    def _player_metrics(cls, player, season_id):
-        totals = {}
-        statistics = player.get("statistics")
-        if not isinstance(statistics, list):
+    def _squad_metrics(cls, details):
+        if not isinstance(details, list):
             return {}
-        for statistic in statistics:
-            if not isinstance(statistic, dict):
+        totals = {}
+        for detail in details:
+            if not isinstance(detail, dict):
                 continue
-            if str(statistic.get("season_id")) != str(season_id):
+            type_id = detail.get("type_id")
+            if type_id not in cls.STATISTIC_TYPES.values():
                 continue
-            details = statistic.get("details")
-            if not isinstance(details, list):
-                continue
-            for detail in details:
-                if not isinstance(detail, dict):
-                    continue
-                type_id = detail.get("type_id")
-                if type_id not in cls.STATISTIC_TYPES.values():
-                    continue
-                value = cls._number(detail.get("value"))
-                if value is not None:
-                    totals[type_id] = totals.get(type_id, 0.0) + value
+            value = detail.get("value")
+            if type_id == cls.STATISTIC_TYPES["xg"] and isinstance(value, dict):
+                amount = cls._number(value.get("expected"))
+                if amount is None:
+                    amount = cls._number(value.get("total"))
+            else:
+                amount = cls._number(value)
+            if amount is not None:
+                totals[type_id] = totals.get(type_id, 0.0) + amount
 
         metrics = {}
-        minutes = totals.get(cls.STATISTIC_TYPES["minutes"])
-        starts = totals.get(cls.STATISTIC_TYPES["starts"])
-        xg = totals.get(cls.STATISTIC_TYPES["xg"])
-        if minutes is not None:
-            metrics["minutes"] = minutes
-        if starts is not None:
-            metrics["starts"] = starts
-        if xg is not None:
-            metrics["xG"] = xg
-            if minutes is not None and minutes > 0:
-                metrics["xG_per90"] = xg * 90 / minutes
+        for key in ("minutes", "starts", "xg"):
+            total = totals.get(cls.STATISTIC_TYPES[key])
+            if total is not None:
+                metrics["xG" if key == "xg" else key] = total
         return metrics
 
     @staticmethod

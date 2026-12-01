@@ -61,19 +61,30 @@ def test_optional_adapters_use_injected_sessions():
     assert SoccerData(api_key="key", base_url="https://soccer.test", session=soccer_session).fetch_league_data("pl") == {"teams": []}
 
 
-def test_sportmonks_fetches_current_season_xg_with_page_pagination():
+def test_sportmonks_fetches_current_season_stats_from_team_squads():
     player = {
         "id": 42,
         "name": "Bukayo Saka",
         "firstname": "Bukayo",
         "lastname": "Saka",
-        "statistics": [{
-            "season_id": 2026,
+    }
+    squads = {
+        100: [{
+            "player_id": 42,
+            "player": player,
             "details": [
                 {"type_id": 119, "value": {"total": 900}},
                 {"type_id": 322, "value": {"total": 10}},
-                {"type_id": 5304, "value": {"total": 5.2}},
-                {"type_id": 79, "value": {"total": 4}},
+                {"type_id": 5304, "value": {"expected": 5.2, "actual": 5}},
+            ],
+        }],
+        101: [{
+            "player_id": 42,
+            "player": player,
+            "details": [
+                {"type_id": 119, "value": {"total": 100}},
+                {"type_id": 322, "value": {"total": 1}},
+                {"type_id": 5304, "value": {"expected": 0.8, "actual": 1}},
             ],
         }],
     }
@@ -90,15 +101,16 @@ def test_sportmonks_fetches_current_season_xg_with_page_pagination():
                 return FakeResponse({
                     "data": {"currentseason": {"id": 2026}},
                 })
-            if kwargs["params"].get("page") == 2:
+            if url.endswith("/teams/seasons/2026"):
                 return FakeResponse({
-                    "data": [player],
+                    "data": [{"id": 100}, {"id": 101}],
                     "pagination": {"has_more": False},
                 })
-            return FakeResponse({
-                "data": [],
-                "pagination": {"has_more": True},
-            })
+            if url.endswith("/squads/seasons/2026/teams/100"):
+                return FakeResponse({"data": squads[100]})
+            if url.endswith("/squads/seasons/2026/teams/101"):
+                return FakeResponse({"data": squads[101]})
+            raise AssertionError(f"Unexpected SportMonks endpoint: {url}")
 
     session = SportMonksSession()
     result = SportMonks(
@@ -108,25 +120,45 @@ def test_sportmonks_fetches_current_season_xg_with_page_pagination():
     ).fetch_season_stats([{"first_name": "Bukayo", "second_name": "Saka"}])
 
     assert session.headers["Authorization"] == "test-token"
-    assert len(session.calls) == 3
-    first_page = session.calls[1][1]["params"]
-    second_page = session.calls[2][1]["params"]
-    assert first_page["per_page"] == 50
-    assert first_page["page"] == 1
-    assert "playerStatisticSeasons:2026" in first_page["filters"]
-    assert "playerStatisticDetailTypes:119,322,5304" in first_page["filters"]
-    assert second_page["page"] == 2
-    assert second_page["per_page"] == 50
+    assert len(session.calls) == 4
+    team_params = session.calls[1][1]["params"]
+    squad_params = session.calls[2][1]["params"]
+    assert team_params == {"per_page": 50, "page": 1}
+    assert squad_params["include"] == "player;details"
+    assert squad_params["filters"] == "playerstatisticdetailTypes:119,322,5304"
+    assert session.calls[3][0].endswith("/squads/seasons/2026/teams/101")
     assert result["season_id"] == 2026
     assert result["matched_player_count"] == 1
     assert result["xg_player_count"] == 1
     assert result["players"]["Bukayo Saka"] == {
-        "minutes": 900,
-        "starts": 10,
-        "xG": 5.2,
-        "xG_per90": 0.52,
+        "minutes": 1000,
+        "starts": 11,
+        "xG": 6.0,
+        "xG_per90": 0.54,
     }
     assert "xA_per90" not in result["players"]["Bukayo Saka"]
+
+
+def test_sportmonks_surfaces_upstream_error_message():
+    class ErrorResponse:
+        status_code = 400
+
+        def raise_for_status(self):
+            raise requests.HTTPError("Bad Request", response=self)
+
+        def json(self):
+            return {"message": "Expected Goals add-on is required"}
+
+    class ErrorSession:
+        headers = {}
+
+        def get(self, url, **kwargs):
+            return ErrorResponse()
+
+    client = SportMonks(api_token="test-token", session=ErrorSession())
+
+    with pytest.raises(requests.HTTPError, match="Expected Goals add-on is required"):
+        client._get("players")
 
 
 def test_fbref_does_not_retry_upstream_forbidden_response():

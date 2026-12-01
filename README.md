@@ -13,8 +13,10 @@ manager's current or upcoming gameweek and sends it to Telegram.
   non-Free-Hit squad and labels the source gameweek in the recommendation.
 - Enriches player statistics with FBRef, Understat, and SportMonks when those
   sources are available. SportMonks xG is used only when returned by the
-  account; no xA is inferred from assists. Optional Odds API scorer markets
-  and RSS/Gemini availability analysis are included when configured.
+  account; it discovers the active EPL season and fetches that season's team
+  squads instead of scanning the global player list. No xA is inferred from
+  assists. Optional Odds API scorer markets and RSS/Gemini availability
+  analysis are included when configured.
 - Produces multi-gameweek estimates from FPL minutes, points, and expected-goal
   history, with available FBRef/Understat rates and opponent xGA. FPL's
   official expected points, xG, and xA remain the fallback when optional feeds
