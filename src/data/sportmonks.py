@@ -67,14 +67,14 @@ class SportMonks:
             "playerStatisticDetailTypes:"
             + ",".join(str(type_id) for type_id in self.STATISTIC_TYPES.values())
         )
-        params = {
+        base_params = {
             "include": "statistics.details",
             "filters": filters,
             "per_page": self.PAGE_SIZE,
         }
         players = []
-        seen_cursors = set()
-        for _ in range(self.MAX_PAGES):
+        for page in range(1, self.MAX_PAGES + 1):
+            params = {**base_params, "page": page}
             response = self._get("players", params=params)
             page_players = response.get("data")
             if not isinstance(page_players, list):
@@ -85,15 +85,6 @@ class SportMonks:
                 raise ValueError("SportMonks player response is missing pagination metadata")
             if not pagination.get("has_more"):
                 return players
-            cursor = pagination.get("next_cursor")
-            if not cursor or cursor in seen_cursors:
-                raise ValueError("SportMonks pagination returned a missing or repeated cursor")
-            seen_cursors.add(cursor)
-            params = {
-                "include": "statistics.details",
-                "filters": filters,
-                "cursor": cursor,
-            }
         raise RuntimeError(
             f"SportMonks player pagination exceeded {self.MAX_PAGES} pages"
         )

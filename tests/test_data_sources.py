@@ -61,7 +61,7 @@ def test_optional_adapters_use_injected_sessions():
     assert SoccerData(api_key="key", base_url="https://soccer.test", session=soccer_session).fetch_league_data("pl") == {"teams": []}
 
 
-def test_sportmonks_fetches_current_season_xg_with_cursor_pagination():
+def test_sportmonks_fetches_current_season_xg_with_page_pagination():
     player = {
         "id": 42,
         "name": "Bukayo Saka",
@@ -90,14 +90,14 @@ def test_sportmonks_fetches_current_season_xg_with_cursor_pagination():
                 return FakeResponse({
                     "data": {"currentseason": {"id": 2026}},
                 })
-            if kwargs["params"].get("cursor") == "cursor-2":
+            if kwargs["params"].get("page") == 2:
                 return FakeResponse({
                     "data": [player],
-                    "pagination": {"has_more": False, "next_cursor": None},
+                    "pagination": {"has_more": False},
                 })
             return FakeResponse({
                 "data": [],
-                "pagination": {"has_more": True, "next_cursor": "cursor-2"},
+                "pagination": {"has_more": True},
             })
 
     session = SportMonksSession()
@@ -112,10 +112,11 @@ def test_sportmonks_fetches_current_season_xg_with_cursor_pagination():
     first_page = session.calls[1][1]["params"]
     second_page = session.calls[2][1]["params"]
     assert first_page["per_page"] == 50
+    assert first_page["page"] == 1
     assert "playerStatisticSeasons:2026" in first_page["filters"]
     assert "playerStatisticDetailTypes:119,322,5304" in first_page["filters"]
-    assert second_page["cursor"] == "cursor-2"
-    assert "per_page" not in second_page
+    assert second_page["page"] == 2
+    assert second_page["per_page"] == 50
     assert result["season_id"] == 2026
     assert result["matched_player_count"] == 1
     assert result["xg_player_count"] == 1
