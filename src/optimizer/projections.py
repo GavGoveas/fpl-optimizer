@@ -21,6 +21,7 @@ class ProjectionEngine:
         understat_stats=None,
         understat_teams=None,
         understat_league_xga=None,
+        scoring_rules=None,
     ):
         fixtures = fixtures or []
         understat_stats = understat_stats or {}
@@ -86,6 +87,7 @@ class ProjectionEngine:
                         event_fixtures,
                         understat_teams,
                         understat_league_xga,
+                        scoring_rules,
                     )
                     sources = self._historical_projection_sources(
                         player,
@@ -198,20 +200,30 @@ class ProjectionEngine:
         fixtures,
         understat_teams,
         league_xga_per_match,
+        scoring_rules=None,
     ):
         minutes = cls._number(player.get("minutes"))
         total_points = cls._number(player.get("total_points"))
         if not minutes or not played_matches or total_points is None or xg_per90 is None or xa_per90 is None:
             return None
         future_minutes = minutes / played_matches
-        goal_points = cls.GOAL_POINTS.get(player.get("element_type"))
-        if goal_points is None:
+        if scoring_rules is None:
+            goal_points = cls.GOAL_POINTS.get(player.get("element_type"))
+            assist_points = cls.ASSIST_POINTS
+        else:
+            goal_points = cls._number(
+                scoring_rules.get("goals_scored", {}).get(
+                    player.get("element_type_name")
+                )
+            )
+            assist_points = cls._number(scoring_rules.get("assists"))
+        if goal_points is None or assist_points is None:
             return None
         actual_attack_points = (
             cls._number(player.get("goals_scored")) or 0
-        ) * goal_points + (cls._number(player.get("assists")) or 0) * cls.ASSIST_POINTS
+        ) * goal_points + (cls._number(player.get("assists")) or 0) * assist_points
         residual_per90 = (total_points - actual_attack_points) * 90 / minutes
-        attack_points_per90 = xg_per90 * goal_points + xa_per90 * cls.ASSIST_POINTS
+        attack_points_per90 = xg_per90 * goal_points + xa_per90 * assist_points
         points = 0.0
         for fixture in fixtures:
             factor = cls._opponent_factor(

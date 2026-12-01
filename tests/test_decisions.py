@@ -104,6 +104,33 @@ def test_chip_optimizer_does_not_recommend_zero_gain():
     assert "positive projected gain" in result["recommendation"]["reason"]
 
 
+def test_chip_optimizer_defers_positive_estimates_with_different_horizons():
+    current = {
+        "expected_points": 5,
+        "wildcard_expected_points": 10,
+        "wildcard_projection_available": True,
+        "wildcard_confidence": 1.0,
+        "expected_points_by_event": {str(event): 1 for event in range(1, 11)},
+    }
+    optimizer = ChipsOptimizer(
+        [current],
+        available={"FH", "WC"},
+        free_hit_squad={"starting_xi": [{"expected_points": 25}]},
+        wildcard_squad={"starting_xi": [{
+            "wildcard_expected_points": 60,
+            "wildcard_projection_available": True,
+            "wildcard_confidence": 1.0,
+        }]},
+        free_hit_baseline=[{"expected_points": 5}],
+        wildcard_baseline=[current],
+    )
+
+    result = optimizer.recommend_chip_usage()
+
+    assert result["use_chip"] is None
+    assert "different gameweek horizons" in result["recommendation"]["reason"]
+
+
 def test_chip_optimizer_caps_absurd_wildcard_gain():
     players = [{"name": "Captain", "expected_points": 8}]
     optimizer = ChipsOptimizer(players, available={"WC"})
@@ -282,6 +309,7 @@ def test_projection_builds_multi_gameweek_forecast_from_fpl_and_understat_data()
         "web_name": "Player",
         "team": 1,
         "element_type": 3,
+        "element_type_name": "MID",
         "ep_next": "4.0",
         "status": "a",
         "minutes": 900,
@@ -307,10 +335,14 @@ def test_projection_builds_multi_gameweek_forecast_from_fpl_and_understat_data()
         understat_stats={"Player": {"xG_per90": 0.5, "xAG_per90": 0.25}},
         understat_teams={"beta": {"xga_per_match": 2}},
         understat_league_xga=1,
+        scoring_rules={
+            "goals_scored": {"MID": 8},
+            "assists": 4,
+        },
     )[0]
 
-    assert result["expected_points_by_event"] == {"5": 4.0, "6": 8.1}
-    assert result["wildcard_expected_points"] == 12.1
+    assert result["expected_points_by_event"] == {"5": 4.0, "6": 9.8}
+    assert result["wildcard_expected_points"] == 13.8
     assert result["wildcard_projection_available"] is True
     assert result["understat_metrics"]["xG_per90"] == 0.5
     assert result["projection_sources_by_event"]["6"] == [
@@ -328,6 +360,43 @@ def test_lineup_selects_best_legal_formation():
     starters, bench = ChipsOptimizer.select_lineup(squad)
     assert len(starters) == 11
     assert len(bench) == 3
+
+
+def test_squad_and_lineup_use_supplied_fpl_roster_rules():
+    positions = ["GKP"] * 2 + ["DEF"] * 4 + ["MID"] * 6 + ["FWD"] * 3
+    squad_rules = {
+        "position_quotas": {"GKP": 2, "DEF": 4, "MID": 6, "FWD": 3},
+        "position_play_limits": {
+            "GKP": (1, 1),
+            "DEF": (2, 4),
+            "MID": (2, 6),
+            "FWD": (1, 3),
+        },
+        "squad_size": 15,
+        "starting_size": 11,
+        "team_limit": 2,
+    }
+    players = [
+        {
+            "id": index,
+            "position": position,
+            "team": index,
+            "price": 5,
+            "expected_points": index,
+        }
+        for index, position in enumerate(positions)
+    ]
+
+    squad = ChipsOptimizer.build_best_squad(players, 100, rules=squad_rules)
+    starters, _ = ChipsOptimizer.select_lineup(squad, rules=squad_rules)
+
+    assert len(squad) == squad_rules["squad_size"]
+    assert len(starters) == squad_rules["starting_size"]
+    for position, quota in squad_rules["position_quotas"].items():
+        assert sum(player["position"] == position for player in squad) == quota
+    for position, (minimum, maximum) in squad_rules["position_play_limits"].items():
+        count = sum(player["position"] == position for player in starters)
+        assert minimum <= count <= maximum
 
 
 def test_backtest_metrics_are_calculated():

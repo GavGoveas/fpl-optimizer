@@ -1,11 +1,25 @@
 class TransferOptimizer:
     """Compare legal transfer plans using supplied expected points."""
 
-    def __init__(self, squad=None, players=None, bank=0.0, free_transfers=1):
+    def __init__(
+        self,
+        squad=None,
+        players=None,
+        bank=0.0,
+        free_transfers=1,
+        team_limit=3,
+        transfer_limit=None,
+    ):
         self.squad = list(squad or [])
         self.players = list(players or [])
         self.bank = float(bank)
         self.free_transfers = max(0, int(free_transfers))
+        self.team_limit = int(team_limit)
+        self.transfer_limit = (
+            max(0, int(transfer_limit))
+            if transfer_limit is not None
+            else len(self.squad)
+        )
 
     @staticmethod
     def calculate_selling_price(purchase_price, current_price):
@@ -42,6 +56,8 @@ class TransferOptimizer:
         return sorted(pairs, key=lambda pair: pair["gain"], reverse=True)
 
     def recommend_single_transfer(self):
+        if self.transfer_limit <= 0:
+            return None
         team_counts = {}
         for player in self.squad:
             team = player.get("team")
@@ -55,12 +71,16 @@ class TransferOptimizer:
                 continue
             outgoing_team = outgoing.get("team")
             incoming_team = incoming.get("team")
-            if incoming_team != outgoing_team and incoming_team is not None and team_counts.get(incoming_team, 0) >= 3:
+            if incoming_team != outgoing_team and incoming_team is not None and team_counts.get(incoming_team, 0) >= self.team_limit:
                 continue
             return pair
         return None
 
-    def recommend_multiple_transfers(self, max_transfers=5):
+    def recommend_multiple_transfers(self, max_transfers=None):
+        if max_transfers is None:
+            max_transfers = self.transfer_limit
+        if max_transfers <= 0:
+            return []
         selected_out = set()
         selected_in = set()
         outgoing_total = 0.0
@@ -81,7 +101,7 @@ class TransferOptimizer:
             selling_price = self._selling_price(outgoing)
             if incoming_total + float(incoming["price"]) > outgoing_total + selling_price + self.bank:
                 continue
-            if incoming.get("team") != outgoing.get("team") and team_counts.get(incoming.get("team"), 0) >= 3:
+            if incoming.get("team") != outgoing.get("team") and team_counts.get(incoming.get("team"), 0) >= self.team_limit:
                 continue
             result.append(pair)
             selected_out.add(outgoing_id)
@@ -97,7 +117,7 @@ class TransferOptimizer:
                 break
         return result
 
-    def analyze_transfer_hits(self, max_transfers=5):
+    def analyze_transfer_hits(self, max_transfers=None):
         candidates = self.recommend_multiple_transfers(max_transfers)
         best_plan = []
         best_net_gain = 0.0

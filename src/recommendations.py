@@ -33,6 +33,7 @@ class RecommendationService:
         if manager_id is None:
             raise ValueError("FPL_MANAGER_ID must be configured")
         bootstrap = self.fpl.get_bootstrap()
+        fpl_rules = self._fpl_rules(bootstrap)
         gameweek = gameweek if gameweek is not None else self.fpl.get_current_gameweek()
         if gameweek is None:
             raise ValueError("The FPL API did not identify a current or upcoming gameweek")
@@ -94,7 +95,16 @@ class RecommendationService:
         gemini_error = getattr(self.news, "last_error", None)
         if gemini_error:
             enrichment["errors"]["Gemini"] = gemini_error
-        elements = [dict(player, team_name=team_names.get(player.get("team"), "")) for player in bootstrap["elements"]]
+        elements = [
+            dict(
+                player,
+                team_name=team_names.get(player.get("team"), ""),
+                element_type_name=fpl_rules["position_by_element_type"].get(
+                    player.get("element_type")
+                ),
+            )
+            for player in bootstrap["elements"]
+        ]
         projected = self.projection_engine.project(
             elements, fixtures, gameweek, news_items,
             enrichment["fbref"], enrichment["odds"],
@@ -102,12 +112,18 @@ class RecommendationService:
             understat_stats=enrichment["understat"].get("players", {}),
             understat_teams=enrichment["understat"].get("teams", {}),
             understat_league_xga=enrichment["understat"].get("league_xga_per_match"),
+            scoring_rules=fpl_rules["scoring"],
         )
         for player in projected:
             player["external_injury_update"] = self._find_external_injury(
                 player, enrichment.get("injuries")
             )
-        by_id = {player["id"]: self._normalize(player) for player in projected}
+        by_id = {
+            player["id"]: self._normalize(
+                player, fpl_rules["position_by_element_type"]
+            )
+            for player in projected
+        }
         squad = []
         for pick in picks:
             player = by_id[pick["element"]]
@@ -127,12 +143,20 @@ class RecommendationService:
             players=players,
             bank=bank,
             free_transfers=free_transfers,
+            team_limit=fpl_rules["team_limit"],
+            transfer_limit=fpl_rules["transfer_limit"],
         ).analyze_transfer_hits()
         transfer_squad = self._apply_transfers(squad, transfer_analysis["transfers"])
-        starting, bench = ChipsOptimizer.select_lineup(transfer_squad)
-        current_starting, _ = ChipsOptimizer.select_lineup(squad)
+        starting, bench = ChipsOptimizer.select_lineup(
+            transfer_squad, rules=fpl_rules["squad"]
+        )
+        current_starting, _ = ChipsOptimizer.select_lineup(
+            squad, rules=fpl_rules["squad"]
+        )
         current_wildcard_starting, _ = ChipsOptimizer.select_lineup(
-            squad, "wildcard_expected_points"
+            squad,
+            "wildcard_expected_points",
+            fpl_rules["squad"],
         )
         available_chips = self._available_chips(bootstrap.get("chips", []), history, gameweek)
         all_players = list(by_id.values())
@@ -144,6 +168,7 @@ class RecommendationService:
             budget=budget,
             free_hit_baseline=current_starting,
             wildcard_baseline=current_wildcard_starting,
+            rules=fpl_rules["squad"],
         )
         free_hit_squad = chip_optimizer.build_chip_squad("expected_points")
         wildcard_squad = chip_optimizer.build_chip_squad("wildcard_expected_points")
@@ -214,7 +239,9 @@ class RecommendationService:
             "sources": ["FPL API"] + (["RSS news"] if news_items else []) + enrichment["available_sources"],
             "source_errors": enrichment["errors"],
         }
-        recommendation["validation"] = self.validate_recommendation(recommendation, gameweek_fixtures, bootstrap)
+        recommendation["validation"] = self.validate_recommendation(
+            recommendation, gameweek_fixtures, bootstrap, fpl_rules
+        )
         if not recommendation["validation"]["valid"]:
             raise ValueError("Recommendation validation failed: " + "; ".join(recommendation["validation"]["errors"]))
         return recommendation
@@ -344,16 +371,50 @@ class RecommendationService:
         return available
 
     @classmethod
-    def validate_recommendation(cls, recommendation, fixtures, bootstrap):
+    def validate_recommendation(cls, recommendation, fixtures, bootstrap, fpl_rules=None):
         errors = []
         starting = recommendation.get("starting_xi", [])
         bench = recommendation.get("bench", [])
         all_players = starting + bench
         player_ids = [player.get("id") for player in all_players]
-        if len(starting) != 11 or len(bench) != 4:
-            errors.append("lineup must contain exactly 11 starters and 4 bench players")
+        squad_rules = (fpl_rules or {}).get("squad", {})
+        position_quotas = squad_rules.get(
+            "position_quotas", {"GKP": 2, "DEF": 5, "MID": 5, "FWD": 3}
+        )
+        position_play_limits = squad_rules.get(
+            "position_play_limits",
+            {"GKP": (1, 1), "DEF": (3, 5), "MID": (2, 5), "FWD": (1, 3)},
+        )
+        squad_size = squad_rules.get("squad_size", 15)
+        starting_size = squad_rules.get("starting_size", 11)
+        bench_size = squad_size - starting_size
+        if len(starting) != starting_size or len(bench) != bench_size:
+            errors.append(
+                f"lineup must contain exactly {starting_size} starters and {bench_size} bench players"
+            )
         if len(set(player_ids)) != len(player_ids):
             errors.append("lineup contains duplicate players")
+        for position, quota in position_quotas.items():
+            if sum(player.get("position") == position for player in all_players) != quota:
+                errors.append(f"squad must contain exactly {quota} {position} players")
+        starting_counts = {
+            position: sum(player.get("position") == position for player in starting)
+            for position in position_play_limits
+        }
+        for position, (minimum, maximum) in position_play_limits.items():
+            count = starting_counts[position]
+            if count < minimum or count > maximum:
+                errors.append(
+                    f"starting XI {position} count {count} is outside FPL limits {minimum}-{maximum}"
+                )
+        team_limit = squad_rules.get("team_limit", 3)
+        team_counts = {}
+        for player in all_players:
+            team = player.get("team")
+            if team is not None:
+                team_counts[team] = team_counts.get(team, 0) + 1
+        if any(count > team_limit for count in team_counts.values()):
+            errors.append(f"squad exceeds the FPL limit of {team_limit} players per team")
         if not fixtures:
             errors.append("no fixtures were returned for the target gameweek")
         if not recommendation.get("captain") or recommendation["captain"].get("id") not in {player.get("id") for player in starting}:
@@ -382,7 +443,16 @@ class RecommendationService:
             evidence = sum(float(captain.get(field, 0) or 0) for field in ("attacking_involvement", "set_piece_involvement", "anytime_goal_probability"))
             if evidence <= 0:
                 errors.append("defensive captain has no live attacking, set-piece, or goal evidence")
-        return {"valid": not errors, "errors": errors, "checks": {"fixtures": bool(fixtures), "lineup": len(starting) == 11 and len(bench) == 4, "captain": bool(recommendation.get("captain")), "bench_boost": recommendation.get("chips", {}).get("use_chip") != "BB" or not errors}}
+        return {
+            "valid": not errors,
+            "errors": errors,
+            "checks": {
+                "fixtures": bool(fixtures),
+                "lineup": len(starting) == starting_size and len(bench) == bench_size,
+                "captain": bool(recommendation.get("captain")),
+                "bench_boost": recommendation.get("chips", {}).get("use_chip") != "BB" or not errors,
+            },
+        }
 
     @staticmethod
     def _apply_transfers(squad, transfers):
@@ -406,6 +476,65 @@ class RecommendationService:
         if player.get("position") in {"DEF", "GKP"} and evidence <= 0:
             return 0.0
         return projected * fixture_factor * (1.0 + min(0.25, float(player.get("anytime_goal_probability", 0) or 0)))
+
+    @staticmethod
+    def _fpl_rules(bootstrap):
+        element_types = bootstrap.get("element_types")
+        game_settings = bootstrap.get("game_settings")
+        scoring = (bootstrap.get("game_config") or {}).get("scoring")
+        if not isinstance(element_types, list) or not isinstance(game_settings, dict):
+            raise ValueError("FPL bootstrap is missing current squad rules")
+        if not isinstance(scoring, dict):
+            raise ValueError("FPL bootstrap is missing current scoring rules")
+        position_by_element_type = {}
+        position_quotas = {}
+        position_play_limits = {}
+        for element_type in element_types:
+            try:
+                element_id = int(element_type["id"])
+                position = element_type["singular_name_short"]
+                quota = int(element_type["squad_select"])
+                minimum = int(element_type["squad_min_play"])
+                maximum = int(element_type["squad_max_play"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("FPL bootstrap contains incomplete element-type rules") from error
+            if not isinstance(position, str) or not position or quota < 0 or minimum < 0 or maximum < minimum:
+                raise ValueError("FPL bootstrap contains invalid element-type rules")
+            position_by_element_type[element_id] = position
+            position_quotas[position] = quota
+            position_play_limits[position] = (minimum, maximum)
+        if set(position_quotas) != {"GKP", "DEF", "MID", "FWD"}:
+            raise ValueError("FPL bootstrap returned unsupported squad positions")
+        try:
+            squad_size = int(game_settings["squad_squadsize"])
+            starting_size = int(game_settings["squad_squadplay"])
+            team_limit = int(game_settings["squad_team_limit"])
+            transfer_limit = int(game_settings["transfers_cap"])
+            goals_scored = scoring["goals_scored"]
+            assists = float(scoring["assists"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("FPL bootstrap contains incomplete squad or scoring rules") from error
+        if sum(position_quotas.values()) != squad_size or not 0 < starting_size <= squad_size:
+            raise ValueError("FPL bootstrap squad-size rules are inconsistent")
+        if team_limit <= 0 or transfer_limit < 0:
+            raise ValueError("FPL bootstrap team or transfer limit is invalid")
+        if not isinstance(goals_scored, dict) or set(goals_scored) != set(position_quotas):
+            raise ValueError("FPL bootstrap goal scoring rules do not match squad positions")
+        if any(not isinstance(value, (int, float)) for value in goals_scored.values()):
+            raise ValueError("FPL bootstrap contains invalid goal scoring values")
+        return {
+            "position_by_element_type": position_by_element_type,
+            "team_limit": team_limit,
+            "transfer_limit": transfer_limit,
+            "scoring": {"goals_scored": goals_scored, "assists": assists},
+            "squad": {
+                "position_quotas": position_quotas,
+                "position_play_limits": position_play_limits,
+                "squad_size": squad_size,
+                "starting_size": starting_size,
+                "team_limit": team_limit,
+            },
+        }
 
     @staticmethod
     def _understat_season(bootstrap):
@@ -484,11 +613,15 @@ class RecommendationService:
         return values
 
     @classmethod
-    def _normalize(cls, player):
+    def _normalize(cls, player, position_by_element_type=None):
+        position_mapping = position_by_element_type or cls.POSITIONS
+        position = position_mapping.get(player["element_type"])
+        if position is None:
+            raise ValueError(f"FPL element type {player['element_type']} has no position mapping")
         return {
             "id": player["id"],
             "name": f"{player.get('first_name', '')} {player.get('second_name', '')}".strip(),
-            "position": cls.POSITIONS[player["element_type"]],
+            "position": position,
             "price": player["now_cost"] / 10,
             "team": player["team"],
             "expected_points": player["expected_points"],

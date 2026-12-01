@@ -87,5 +87,26 @@ class TestOptimizer(unittest.TestCase):
 
         assert optimizer.recommend_single_transfer() is None
 
+    def test_transfer_uses_supplied_team_and_transfer_limits(self):
+        squad = [
+            {"id": 1, "position": "MID", "team": 1, "price": 5, "expected_points": 1},
+            {"id": 2, "position": "DEF", "team": 2, "price": 5, "expected_points": 1},
+            {"id": 3, "position": "DEF", "team": 2, "price": 5, "expected_points": 1},
+            {"id": 4, "position": "DEF", "team": 2, "price": 5, "expected_points": 1},
+        ]
+        players = [
+            {"id": 5, "position": "MID", "team": 2, "price": 5, "expected_points": 10},
+            {"id": 6, "position": "DEF", "team": 3, "price": 5, "expected_points": 9},
+        ]
+        optimizer = TransferOptimizer(
+            squad,
+            players,
+            team_limit=4,
+            transfer_limit=1,
+        )
+
+        assert optimizer.recommend_single_transfer()["player_in"]["id"] == 5
+        assert len(optimizer.recommend_multiple_transfers()) == 1
+
 if __name__ == '__main__':
     unittest.main()

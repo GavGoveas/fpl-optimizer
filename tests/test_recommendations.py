@@ -257,7 +257,49 @@ def test_recommendation_build_uses_live_team_value_fdr_and_free_transfers(monkey
                 "teams": [{"id": team_id, "name": f"Team {team_id}"} for team_id in range(1, 7)],
                 "chips": [],
                 "events": [{"id": 5}],
-                "game_settings": {"max_extra_free_transfers": 4},
+                "element_types": [
+                    {
+                        "id": 1,
+                        "singular_name_short": "GKP",
+                        "squad_select": 2,
+                        "squad_min_play": 1,
+                        "squad_max_play": 1,
+                    },
+                    {
+                        "id": 2,
+                        "singular_name_short": "DEF",
+                        "squad_select": 5,
+                        "squad_min_play": 3,
+                        "squad_max_play": 5,
+                    },
+                    {
+                        "id": 3,
+                        "singular_name_short": "MID",
+                        "squad_select": 5,
+                        "squad_min_play": 2,
+                        "squad_max_play": 5,
+                    },
+                    {
+                        "id": 4,
+                        "singular_name_short": "FWD",
+                        "squad_select": 3,
+                        "squad_min_play": 1,
+                        "squad_max_play": 3,
+                    },
+                ],
+                "game_settings": {
+                    "max_extra_free_transfers": 4,
+                    "squad_squadsize": 15,
+                    "squad_squadplay": 11,
+                    "squad_team_limit": 3,
+                    "transfers_cap": 20,
+                },
+                "game_config": {
+                    "scoring": {
+                        "goals_scored": {"GKP": 10, "DEF": 6, "MID": 5, "FWD": 4},
+                        "assists": 3,
+                    }
+                },
             }
 
         def get_current_gameweek(self):
@@ -520,6 +562,25 @@ def test_message_states_wildcard_evaluation_horizon():
     assert "WC: available; 76.2 projected points over 10 GWs" in message
 
 
+def test_message_explains_deferred_chip_choice():
+    message = format_recommendation({
+        "gameweek": 13,
+        "free_transfers": 1,
+        "transfers": {"should_take_hits": False, "transfers": []},
+        "starting_xi": [],
+        "bench": [],
+        "chips": {
+            "use_chip": None,
+            "recommendation": {
+                "reason": "chip choice deferred because positive estimates cover different gameweek horizons",
+            },
+            "opportunities": {"FH": {}, "WC": {}},
+        },
+    })
+
+    assert "DO NOT USE ANY CHIP because chip choice deferred because" in message
+
+
 def test_transfer_plan_is_applied_before_lineup_selection():
     squad = [
         {"id": 1, "name": "Out", "position": "MID", "expected_points": 2},
@@ -616,19 +677,28 @@ def test_validation_rejects_inconsistent_transfer_lineup():
 
 
 def test_validation_accepts_available_bench_boost_players():
-    starting = [{"id": index, "position": "MID", "availability": 1.0} for index in range(11)]
+    starting = [{"id": 0, "position": "GKP", "availability": 1.0}]
+    starting += [
+        {"id": index, "position": "DEF", "availability": 1.0}
+        for index in range(1, 5)
+    ]
+    starting += [
+        {"id": index, "position": "MID", "availability": 1.0}
+        for index in range(5, 10)
+    ]
+    starting += [{"id": 10, "position": "FWD", "availability": 1.0}]
     bench = [
         {"id": 11, "position": "GKP", "availability": 1.0, "minutes_probability": 0.8},
-        {"id": 12, "position": "MID", "availability": 1.0, "minutes_probability": 0.8},
+        {"id": 12, "position": "DEF", "availability": 1.0, "minutes_probability": 0.8},
         {"id": 13, "position": "FWD", "availability": 1.0, "minutes_probability": 0.8},
-        {"id": 14, "position": "DEF", "availability": 1.0, "minutes_probability": 0.8},
+        {"id": 14, "position": "FWD", "availability": 1.0, "minutes_probability": 0.8},
     ]
-    captain = starting[0]
+    captain = starting[5]
     recommendation = {
         "starting_xi": starting,
         "bench": bench,
         "captain": captain,
-        "vice_captain": starting[1],
+        "vice_captain": starting[6],
         "transfers": {"transfers": []},
         "chips": {"use_chip": "BB"},
     }

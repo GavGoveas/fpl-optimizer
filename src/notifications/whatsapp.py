@@ -136,6 +136,8 @@ def format_recommendation(recommendation):
             lines.append("Bench: " + ", ".join(player["name"] for player in chip_squad["bench"]))
             lines.append(f"Chip captain: {chip_squad['captain']['name']}")
             lines.append(f"Chip vice-captain: {chip_squad['vice_captain']['name']}")
+        elif opportunities:
+            lines.append(f"No chip recommended: {chip_reason}")
     else:
         lines.append(f"DO NOT USE ANY CHIP because {chip_reason}")
     sources = recommendation.get("sources", [])
