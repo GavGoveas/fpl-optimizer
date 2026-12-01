@@ -24,6 +24,12 @@ def format_recommendation(recommendation):
         f"FPL GW {recommendation['gameweek']} plan",
         f"GW {recommendation['gameweek']} free transfers available: {recommendation['free_transfers']}",
     ]
+    source_gameweek = recommendation.get("source_gameweek")
+    if source_gameweek is not None and source_gameweek != recommendation["gameweek"]:
+        lines.insert(
+            1,
+            f"Squad source: GW {source_gameweek} picks (GW {recommendation['gameweek']} picks not published)",
+        )
     if recommendation.get("team_value") is not None:
         lines.append(
             f"Team value: £{recommendation['team_value']:.1f}m; "

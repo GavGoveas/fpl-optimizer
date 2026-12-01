@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import requests
+
 from src.data.fpl_api import FPLAPI
 from src.data.odds_api import OddsAPI
 from src.notifications.whatsapp import format_recommendation
@@ -51,6 +53,58 @@ def test_free_transfer_cap_uses_bootstrap_configuration():
     history = {"current": [{"event": event, "event_transfers": 0} for event in range(1, 5)]}
 
     assert FPLAPI.remaining_free_transfers(history, 4, max_free_transfers=3) == 3
+
+
+def test_manager_picks_fall_back_to_latest_published_non_free_hit_gameweek():
+    class FakeFPL:
+        def __init__(self):
+            self.requested_gameweeks = []
+
+        def get_manager_picks(self, manager_id, gameweek):
+            self.requested_gameweeks.append(gameweek)
+            if gameweek == 13:
+                response = requests.Response()
+                response.status_code = 404
+                raise requests.HTTPError("not published", response=response)
+            return {"picks": [{"element": 1, "purchase_price": 50}]}
+
+    fpl = FakeFPL()
+    bootstrap = {"events": [{"id": event} for event in range(10, 14)]}
+    history = {"chips": [{"event": 12, "name": "freehit"}]}
+
+    picks, source_gameweek = RecommendationService._manager_picks(
+        fpl,
+        manager_id=123,
+        target_gameweek=13,
+        bootstrap=bootstrap,
+        history=history,
+    )
+
+    assert fpl.requested_gameweeks == [13, 11]
+    assert source_gameweek == 11
+    assert picks["picks"][0]["element"] == 1
+
+
+def test_manager_picks_do_not_hide_non_404_fpl_errors():
+    class FakeFPL:
+        @staticmethod
+        def get_manager_picks(manager_id, gameweek):
+            response = requests.Response()
+            response.status_code = 503
+            raise requests.HTTPError("upstream unavailable", response=response)
+
+    try:
+        RecommendationService._manager_picks(
+            FakeFPL(),
+            manager_id=123,
+            target_gameweek=13,
+            bootstrap={"events": [{"id": 12}]},
+            history={"chips": []},
+        )
+    except requests.HTTPError as error:
+        assert error.response.status_code == 503
+    else:
+        raise AssertionError("Expected the original non-404 FPL error")
 
 
 def test_current_gameweek_prefers_next_event_over_current():
@@ -307,6 +361,20 @@ def test_message_labels_the_planned_gameweek():
     assert "GW 5 free transfers available: 2" in message
     assert "Starting XI: Starter" in message
     assert "Bench order: Bench" in message
+
+
+def test_message_discloses_when_picks_are_from_the_previous_gameweek():
+    message = format_recommendation({
+        "gameweek": 13,
+        "source_gameweek": 12,
+        "free_transfers": 1,
+        "transfers": {"should_take_hits": False, "transfers": []},
+        "starting_xi": [],
+        "bench": [],
+        "chips": {"best_chip": None},
+    })
+
+    assert "Squad source: GW 12 picks (GW 13 picks not published)" in message
 
 
 def test_message_distinguishes_holding_transfers():

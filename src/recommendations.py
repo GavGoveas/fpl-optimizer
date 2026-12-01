@@ -37,9 +37,16 @@ class RecommendationService:
         if gameweek is None:
             raise ValueError("The FPL API did not identify a current or upcoming gameweek")
         manager = self.fpl.get_manager(manager_id)
-        picks = self.fpl.get_manager_picks(manager_id, gameweek)["picks"]
-        purchase_prices = {pick["element"]: pick["purchase_price"] / 10 for pick in picks}
         history = self.fpl.get_manager_history(manager_id)
+        picks_data, source_gameweek = self._manager_picks(
+            self.fpl,
+            manager_id,
+            gameweek,
+            bootstrap,
+            history,
+        )
+        picks = picks_data["picks"]
+        purchase_prices = {pick["element"]: pick["purchase_price"] / 10 for pick in picks}
         team_value_tenths = manager.get("value")
         if team_value_tenths is None:
             team_value_tenths = manager.get("last_deadline_value")
@@ -161,7 +168,7 @@ class RecommendationService:
         recommendation = {
             "manager_id": manager_id,
             "gameweek": gameweek,
-            "source_gameweek": gameweek,
+            "source_gameweek": source_gameweek,
             "manager_name": manager.get("name"),
             "team_value": team_value,
             "squad_sell_value": squad_sell_value,
@@ -198,6 +205,46 @@ class RecommendationService:
         if not recommendation["validation"]["valid"]:
             raise ValueError("Recommendation validation failed: " + "; ".join(recommendation["validation"]["errors"]))
         return recommendation
+
+    @classmethod
+    def _manager_picks(cls, fpl, manager_id, target_gameweek, bootstrap, history):
+        try:
+            response = fpl.get_manager_picks(manager_id, target_gameweek)
+            if not isinstance(response, dict) or not isinstance(response.get("picks"), list):
+                raise ValueError(f"FPL returned an invalid picks response for GW {target_gameweek}")
+            return response, target_gameweek
+        except requests.HTTPError as error:
+            if getattr(getattr(error, "response", None), "status_code", None) != 404:
+                raise
+            target_error = error
+
+        free_hit_events = {
+            event for event, chips in FPLAPI._chips_by_event(history).items()
+            if "freehit" in chips
+        }
+        source_gameweeks = sorted(
+            {
+                int(event["id"])
+                for event in bootstrap.get("events", [])
+                if event.get("id") is not None and int(event["id"]) < target_gameweek
+            },
+            reverse=True,
+        )
+        for source_gameweek in source_gameweeks:
+            if source_gameweek in free_hit_events:
+                continue
+            try:
+                response = fpl.get_manager_picks(manager_id, source_gameweek)
+            except requests.HTTPError as error:
+                if getattr(getattr(error, "response", None), "status_code", None) == 404:
+                    continue
+                raise
+            if not isinstance(response, dict) or not isinstance(response.get("picks"), list):
+                raise ValueError(f"FPL returned an invalid picks response for GW {source_gameweek}")
+            return response, source_gameweek
+        raise RuntimeError(
+            f"FPL has not published GW {target_gameweek} picks and no earlier non-Free-Hit squad was available"
+        ) from target_error
 
     @classmethod
     def _available_chips(cls, chip_rules, history, gameweek):
