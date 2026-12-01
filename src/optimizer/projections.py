@@ -22,9 +22,11 @@ class ProjectionEngine:
         understat_teams=None,
         understat_league_xga=None,
         scoring_rules=None,
+        sportmonks_stats=None,
     ):
         fixtures = fixtures or []
         understat_stats = understat_stats or {}
+        sportmonks_stats = sportmonks_stats or {}
         understat_teams = understat_teams or {}
         played_matches = self._played_matches(fixtures)
         fixture_map = self._fixture_map(fixtures or [], gameweek)
@@ -48,12 +50,19 @@ class ProjectionEngine:
             minutes_probability = self._minutes_probability(player, name, news_items)
             source_stats = self._lookup_stats(fbref_stats or {}, player, name)
             understat_player = self._lookup_stats(understat_stats, player, name)
+            sportmonks_player = self._lookup_stats(sportmonks_stats, player, name)
             combined_stats = dict(understat_player)
             combined_stats.update(source_stats)
+            if not combined_stats.get("xG"):
+                combined_stats.update(sportmonks_player)
             attacking_signal, set_piece_signal = self._captain_evidence(name, {name: combined_stats}, player)
             goal_probability = self._player_goal_probability(player, odds or [])
-            xg_per90 = self._expected_rate(player, source_stats, understat_player, "xg")
-            xa_per90 = self._expected_rate(player, source_stats, understat_player, "xa")
+            xg_per90 = self._expected_rate(
+                player, source_stats, understat_player, sportmonks_player, "xg"
+            )
+            xa_per90 = self._expected_rate(
+                player, source_stats, understat_player, sportmonks_player, "xa"
+            )
             expected_goals = xg_per90 * minutes_probability if xg_per90 is not None else None
             expected_assists = xa_per90 * minutes_probability if xa_per90 is not None else None
             event_points = {}
@@ -93,6 +102,7 @@ class ProjectionEngine:
                         player,
                         source_stats,
                         understat_player,
+                        sportmonks_player,
                     )
                 if points is None:
                     continue
@@ -126,6 +136,7 @@ class ProjectionEngine:
             enriched["expected_assists"] = expected_assists
             enriched["fbref_metrics"] = source_stats
             enriched["understat_metrics"] = understat_player
+            enriched["sportmonks_metrics"] = sportmonks_player
             projections.append(enriched)
         return projections
 
@@ -151,7 +162,9 @@ class ProjectionEngine:
         return {}
 
     @classmethod
-    def _expected_rate(cls, player, fbref_stats, understat_stats, metric):
+    def _expected_rate(
+        cls, player, fbref_stats, understat_stats, sportmonks_stats, metric
+    ):
         rates = []
         fpl_minutes = cls._number(player.get("minutes"))
         fpl_metric = cls._number(player.get("expected_goals" if metric == "xg" else "expected_assists"))
@@ -164,10 +177,18 @@ class ProjectionEngine:
         fbref_nineties = cls._number(fbref_stats.get("90s"))
         if fbref_metric is not None and fbref_nineties:
             rates.append(fbref_metric / fbref_nineties)
+        sportmonks_rate = cls._number(
+            sportmonks_stats.get("xG_per90" if metric == "xg" else "xA_per90")
+        )
+        if sportmonks_rate is not None:
+            rates.append(sportmonks_rate)
         return sum(rates) / len(rates) if rates else None
 
     @classmethod
-    def _historical_projection_sources(cls, player, fbref_stats, understat_stats):
+    def _historical_projection_sources(
+        cls, player, fbref_stats, understat_stats, sportmonks_stats=None
+    ):
+        sportmonks_stats = sportmonks_stats or {}
         sources = ["FPL player history"]
         if (
             cls._number(player.get("minutes"))
@@ -188,6 +209,11 @@ class ProjectionEngine:
             )
         ):
             sources.append("FBRef")
+        if (
+            cls._number(sportmonks_stats.get("xG_per90")) is not None
+            or cls._number(sportmonks_stats.get("xA_per90")) is not None
+        ):
+            sources.append("SportMonks")
         return sources
 
     @classmethod

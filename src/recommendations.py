@@ -7,6 +7,7 @@ from src.data.fpl_api import FPLAPI
 from src.data.news import News
 from src.data.odds_api import OddsAPI
 from src.data.soccerdata import SoccerData
+from src.data.sportmonks import SportMonks
 from src.data.understat import Understat
 from src.optimizer.chips import ChipsOptimizer
 from src.optimizer.projections import ProjectionEngine
@@ -19,7 +20,7 @@ class RecommendationService:
     POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
     CHIP_CODES = {"3xc": "TC", "bboost": "BB", "freehit": "FH", "wildcard": "WC"}
 
-    def __init__(self, fpl=None, news=None, projection_engine=None, fbref=None, soccerdata=None, odds=None, understat=None):
+    def __init__(self, fpl=None, news=None, projection_engine=None, fbref=None, soccerdata=None, odds=None, understat=None, sportmonks=None):
         self.fpl = fpl or FPLAPI()
         self.news = news or News(settings.rss_urls, settings.gemini_api_key)
         self.projection_engine = projection_engine or ProjectionEngine()
@@ -27,6 +28,9 @@ class RecommendationService:
         self.soccerdata = soccerdata or SoccerData(settings.soccerdata_api_key, settings.soccerdata_url)
         self.odds = odds or OddsAPI(settings.odds_api_key, settings.odds_api_url)
         self.understat = understat or Understat()
+        self.sportmonks = sportmonks or SportMonks(
+            getattr(settings, "sportmonks_api_token", "")
+        )
 
     def build(self, manager_id=None, gameweek=None, news_items=None):
         manager_id = manager_id if manager_id is not None else settings.manager_id
@@ -89,7 +93,12 @@ class RecommendationService:
         ]
         gameweek_fixtures = [fixture for fixture in fixtures if fixture.get("event") == gameweek]
         season = self._understat_season(bootstrap)
-        enrichment = self._fetch_enrichment(gameweek, gameweek_fixtures, season)
+        enrichment = self._fetch_enrichment(
+            gameweek,
+            gameweek_fixtures,
+            season,
+            fpl_players=bootstrap.get("elements", []),
+        )
         if gemini_source:
             enrichment["available_sources"].append("Gemini")
         gemini_error = getattr(self.news, "last_error", None)
@@ -113,6 +122,7 @@ class RecommendationService:
             understat_teams=enrichment["understat"].get("teams", {}),
             understat_league_xga=enrichment["understat"].get("league_xga_per_match"),
             scoring_rules=fpl_rules["scoring"],
+            sportmonks_stats=enrichment["sportmonks"].get("players", {}),
         )
         for player in projected:
             player["external_injury_update"] = self._find_external_injury(
@@ -147,8 +157,8 @@ class RecommendationService:
             transfer_limit=fpl_rules["transfer_limit"],
         )
         transfer_analysis = transfer_optimizer.analyze_transfer_hits()
-        external_player_stats_available = bool(enrichment["fbref"]) or bool(
-            enrichment["understat"].get("players")
+        external_player_stats_available = self._has_independent_stats_for_transfer_plan(
+            transfer_analysis, enrichment
         )
         transfer_analysis = self._defer_unverified_hits(
             transfer_optimizer,
@@ -277,10 +287,52 @@ class RecommendationService:
             "net_gain": hit_plan["net_gain"],
         }
         safe_plan["hit_plan_deferred_reason"] = (
-            "no independent player-stat feed was available to validate the one-gameweek "
-            "FPL projection; additional transfers would incur unverified hits"
+            "no independent player-stat feed covered every player in the hit plan; "
+            "additional transfers would incur unverified hits"
         )
         return safe_plan
+
+    @staticmethod
+    def _has_independent_stats_for_transfer_plan(transfer_plan, enrichment):
+        transfers = transfer_plan.get("transfers", [])
+        if not transfers:
+            return False
+
+        fbref_stats = enrichment.get("fbref", {})
+        understat_stats = enrichment.get("understat", {}).get("players", {})
+        sportmonks_stats = enrichment.get("sportmonks", {}).get("players", {})
+        for transfer in transfers:
+            for direction in ("player_out", "player_in"):
+                player = transfer.get(direction)
+                if not isinstance(player, dict) or not player.get("name"):
+                    return False
+                fbref_player = ProjectionEngine._lookup_stats(
+                    fbref_stats, player, player["name"]
+                )
+                understat_player = ProjectionEngine._lookup_stats(
+                    understat_stats, player, player["name"]
+                )
+                sportmonks_player = ProjectionEngine._lookup_stats(
+                    sportmonks_stats, player, player["name"]
+                )
+                has_fbref_rate = bool(
+                    ProjectionEngine._number(fbref_player.get("90s"))
+                    and (
+                        ProjectionEngine._number(fbref_player.get("xG")) is not None
+                        or ProjectionEngine._number(fbref_player.get("xAG")) is not None
+                    )
+                )
+                has_understat_rate = any(
+                    ProjectionEngine._number(understat_player.get(metric)) is not None
+                    for metric in ("xG_per90", "xAG_per90")
+                )
+                has_sportmonks_rate = (
+                    ProjectionEngine._number(sportmonks_player.get("xG_per90"))
+                    is not None
+                )
+                if not (has_fbref_rate or has_understat_rate or has_sportmonks_rate):
+                    return False
+        return True
 
     @classmethod
     def _manager_picks(cls, fpl, manager_id, target_gameweek, bootstrap, history):
@@ -626,8 +678,15 @@ class RecommendationService:
         season_start = min(deadlines)
         return season_start.year - (1 if season_start.month <= 6 else 0)
 
-    def _fetch_enrichment(self, gameweek=None, fixtures=None, season=None):
-        values = {"fbref": {}, "odds": [], "understat": {}, "available_sources": [], "errors": {}}
+    def _fetch_enrichment(self, gameweek=None, fixtures=None, season=None, fpl_players=None):
+        values = {
+            "fbref": {},
+            "odds": [],
+            "understat": {},
+            "sportmonks": {},
+            "available_sources": [],
+            "errors": {},
+        }
         fixtures = fixtures if fixtures is not None else self.fpl.get_current_gameweek_fixtures(gameweek) if gameweek is not None else self.fpl.get_fixtures()
         providers = (("FBRef", self.fbref, "fetch_player_stats"),)
         if season is not None:
@@ -638,12 +697,16 @@ class RecommendationService:
             providers += (("Soccerdata", self.soccerdata, "get_injury_updates"),)
         if settings.odds_api_key:
             providers += (("Odds API", self.odds, "get_player_goal_scorer_market"),)
+        if getattr(settings, "sportmonks_api_token", ""):
+            providers += (("SportMonks", self.sportmonks, "fetch_season_stats"),)
         for name, provider, method_name in providers:
             try:
                 if name == "Odds API":
                     result = provider.get_player_goal_scorer_market(sport="soccer_epl", region="uk", fpl_fixtures=fixtures)
                 elif name == "Understat":
                     result = provider.fetch_season_stats(season)
+                elif name == "SportMonks":
+                    result = provider.fetch_season_stats(fpl_players or [])
                 elif name == "Soccerdata":
                     result = provider.get_injury_updates()
                 else:
@@ -672,6 +735,20 @@ class RecommendationService:
                     else:
                         values["injuries"] = result
                         values["available_sources"].append(name)
+                elif name == "SportMonks":
+                    values["sportmonks"] = result
+                    if result.get("xg_player_count", 0):
+                        values["available_sources"].append(name)
+                    elif result.get("matched_player_count", 0):
+                        values["errors"][name] = (
+                            "Player records matched, but no usable xG values were returned; "
+                            "SportMonks did not affect scoring projections"
+                        )
+                    else:
+                        values["errors"][name] = (
+                            "No SportMonks player records matched FPL names; "
+                            "no SportMonks statistics were used"
+                        )
                 elif result:
                     values["available_sources"].append(name)
             except Exception as error:
@@ -717,6 +794,7 @@ class RecommendationService:
             "anytime_goal_probability": player.get("anytime_goal_probability", 0),
             "distribution": player.get("distribution", {}),
             "form": player.get("form"),
+            "sportmonks_metrics": player.get("sportmonks_metrics", {}),
         }
 
     @staticmethod

@@ -47,6 +47,33 @@ def test_projection_exposes_dynamic_captain_evidence():
     assert result["set_piece_involvement"] > 0
 
 
+def test_projection_uses_sportmonks_xg_without_treating_assists_as_xa():
+    player = {
+        "id": 1,
+        "first_name": "Fit",
+        "second_name": "Player",
+        "team": 1,
+        "element_type": 3,
+        "ep_next": "6.0",
+        "status": "a",
+        "minutes": 900,
+        "starts": 10,
+    }
+
+    result = ProjectionEngine().project(
+        [player],
+        [{"event": 4, "team_h": 1, "team_a": 2}],
+        gameweek=4,
+        sportmonks_stats={
+            "Fit Player": {"xG": 2, "xG_per90": 0.2, "minutes": 900, "starts": 10}
+        },
+    )[0]
+
+    assert result["expected_goals"] == 0.2
+    assert result["expected_assists"] is None
+    assert result["sportmonks_metrics"]["xG_per90"] == 0.2
+
+
 def test_projection_uses_fbref_and_market_odds():
     player = {"id": 1, "first_name": "Fit", "second_name": "Player", "team": 1, "team_name": "Team A", "ep_next": "6.0", "status": "a"}
     fixtures = [{"event": 4, "team_h": 1, "team_h_difficulty": 3, "team_a": 2, "team_a_difficulty": 3}]

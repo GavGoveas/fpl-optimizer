@@ -15,6 +15,7 @@ def _env(name, default=""):
 class Settings:
     fpl_api_url: str = _env("FPL_API_URL", "https://fantasy.premierleague.com/api/")
     odds_api_key: str = _env("ODDS_API_KEY")
+    sportmonks_api_token: str = _env("SPORTMONKS_API_TOKEN")
     gemini_api_key: str = _env("GEMINI_API_KEY")
     gemini_model: str = _env("GEMINI_MODEL", "gemini-3.6-flash")
     odds_api_url: str = _env("ODDS_API_URL", "https://api.the-odds-api.com/v4")

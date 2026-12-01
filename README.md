@@ -11,15 +11,16 @@ manager's current or upcoming gameweek and sends it to Telegram.
   FPL season-start price changes.
 - If target-gameweek picks are not yet published, uses the latest published
   non-Free-Hit squad and labels the source gameweek in the recommendation.
-- Enriches player statistics with FBRef and Understat when those sources are
-  available. Optional Odds API scorer markets and RSS/Gemini availability
-  analysis are included when configured.
+- Enriches player statistics with FBRef, Understat, and SportMonks when those
+  sources are available. SportMonks xG is used only when returned by the
+  account; no xA is inferred from assists. Optional Odds API scorer markets
+  and RSS/Gemini availability analysis are included when configured.
 - Produces multi-gameweek estimates from FPL minutes, points, and expected-goal
   history, with available FBRef/Understat rates and opponent xGA. FPL's
   official expected points, xG, and xA remain the fallback when optional feeds
   are unavailable.
-- When neither FBRef nor Understat supplies player stats, uses the best
-  available free-transfer plan and withholds point hits based only on
+- When no independent player-stat feed supplies usable player data, uses the
+  best available free-transfer plan and withholds point hits based only on
   single-gameweek FPL projections. Any withheld hit estimate is labeled as
   model-only and is not included in the recommended squad.
 - Evaluates chips independently, then schedules available uses within the
@@ -40,8 +41,10 @@ python -m pip install -r requirements.txt
 ```
 
 `FPL_MANAGER_ID`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_CHAT_ID` are required for
-delivery. `ODDS_API_KEY`, `GEMINI_API_KEY`, and `SOCCERDATA_API_KEY` are optional
-enrichment credentials.
+delivery. `ODDS_API_KEY`, `GEMINI_API_KEY`, `SOCCERDATA_API_KEY`, and
+`SPORTMONKS_API_TOKEN` are optional enrichment credentials. SportMonks documents
+player xG as requiring an xG add-on; a token without xG coverage will be reported
+as unavailable for scoring projections rather than treated as usable data.
 
 ## Run
 

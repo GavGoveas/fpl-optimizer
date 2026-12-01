@@ -438,6 +438,100 @@ def test_recommendation_enrichment_calls_understat_for_derived_season(monkeypatc
     }) == 2025
 
 
+def test_recommendation_enrichment_uses_sportmonks_xg_when_configured(monkeypatch):
+    class FakeNews:
+        last_error = None
+
+    class FakeFBRef:
+        @staticmethod
+        def fetch_player_stats():
+            return {}
+
+    class FakeUnderstat:
+        @staticmethod
+        def fetch_season_stats(season):
+            return {}
+
+    class FakeSportMonks:
+        received_players = None
+
+        def fetch_season_stats(self, fpl_players):
+            self.received_players = fpl_players
+            return {
+                "players": {"Bukayo Saka": {"xG_per90": 0.3}},
+                "matched_player_count": 1,
+                "xg_player_count": 1,
+            }
+
+    monkeypatch.setattr(
+        "src.recommendations.settings",
+        SimpleNamespace(
+            sportmonks_api_token="configured",
+            soccerdata_api_key="",
+            odds_api_key="",
+        ),
+    )
+    sportmonks = FakeSportMonks()
+    service = RecommendationService(
+        news=FakeNews(),
+        fbref=FakeFBRef(),
+        understat=FakeUnderstat(),
+        sportmonks=sportmonks,
+        soccerdata=object(),
+        odds=object(),
+    )
+    fpl_players = [{"first_name": "Bukayo", "second_name": "Saka"}]
+
+    result = service._fetch_enrichment(
+        gameweek=13,
+        fixtures=[],
+        season=2026,
+        fpl_players=fpl_players,
+    )
+
+    assert sportmonks.received_players == fpl_players
+    assert result["sportmonks"]["players"]["Bukayo Saka"]["xG_per90"] == 0.3
+    assert "SportMonks" in result["available_sources"]
+
+
+def test_sportmonks_without_xg_is_not_reported_as_used(monkeypatch):
+    class FakeSportMonks:
+        @staticmethod
+        def fetch_season_stats(fpl_players):
+            return {
+                "players": {"Bukayo Saka": {"minutes": 900, "starts": 10}},
+                "matched_player_count": 1,
+                "xg_player_count": 0,
+            }
+
+    monkeypatch.setattr(
+        "src.recommendations.settings",
+        SimpleNamespace(
+            sportmonks_api_token="configured",
+            soccerdata_api_key="",
+            odds_api_key="",
+        ),
+    )
+    service = RecommendationService(
+        news=object(),
+        fbref=object(),
+        understat=object(),
+        sportmonks=FakeSportMonks(),
+        soccerdata=object(),
+        odds=object(),
+    )
+
+    result = service._fetch_enrichment(
+        gameweek=13,
+        fixtures=[],
+        season=None,
+        fpl_players=[{"first_name": "Bukayo", "second_name": "Saka"}],
+    )
+
+    assert "SportMonks" not in result["available_sources"]
+    assert "no usable xG values" in result["errors"]["SportMonks"]
+
+
 def test_fbref_403_is_reported_as_unavailable_without_claiming_source_use(monkeypatch):
     class BlockedFBRef:
         @staticmethod
@@ -661,6 +755,35 @@ def test_hit_safeguard_uses_free_transfer_without_independent_player_stats():
         free_transfers=1,
         external_stats_available=True,
     ) is raw_hit_plan
+
+
+def test_hit_safeguard_requires_independent_stats_for_every_transfer_player():
+    transfer_plan = {
+        "transfers": [{
+            "player_out": {"name": "Player Out"},
+            "player_in": {"name": "Player In"},
+        }],
+    }
+    partial_enrichment = {
+        "sportmonks": {
+            "players": {"Player In": {"xG_per90": 0.4}},
+        },
+    }
+    complete_enrichment = {
+        "sportmonks": {
+            "players": {
+                "Player Out": {"xG_per90": 0.2},
+                "Player In": {"xG_per90": 0.4},
+            },
+        },
+    }
+
+    assert not RecommendationService._has_independent_stats_for_transfer_plan(
+        transfer_plan, partial_enrichment
+    )
+    assert RecommendationService._has_independent_stats_for_transfer_plan(
+        transfer_plan, complete_enrichment
+    )
 
 
 def test_message_explains_hit_safeguard():

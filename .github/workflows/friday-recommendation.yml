@@ -21,6 +21,7 @@ jobs:
           RSS_URLS: ${{ vars.RSS_URLS }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          SPORTMONKS_API_TOKEN: ${{ secrets.SPORTMONKS_API_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SOCCERDATA_API_KEY: ${{ secrets.SOCCERDATA_API_KEY }}
           TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
