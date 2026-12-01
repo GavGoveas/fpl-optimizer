@@ -46,7 +46,19 @@ class RecommendationService:
             history,
         )
         picks = picks_data["picks"]
-        purchase_prices, selling_prices = self._pick_prices(picks, source_gameweek)
+        manager_transfers = []
+        if any(
+            pick.get("purchase_price") is None and pick.get("selling_price") is None
+            for pick in picks
+        ):
+            manager_transfers = self.fpl.get_manager_transfers(manager_id)
+        purchase_prices, selling_prices = self._pick_prices(
+            picks,
+            source_gameweek,
+            bootstrap.get("elements", []),
+            manager_transfers,
+            history,
+        )
         team_value_tenths = manager.get("value")
         if team_value_tenths is None:
             team_value_tenths = manager.get("last_deadline_value")
@@ -246,10 +258,33 @@ class RecommendationService:
         ) from target_error
 
     @staticmethod
-    def _pick_prices(picks, source_gameweek):
+    def _pick_prices(picks, source_gameweek, elements=None, transfers=None, history=None):
         purchase_prices = {}
         selling_prices = {}
         missing_prices = []
+        elements_by_id = {
+            element["id"]: element for element in (elements or [])
+            if element.get("id") is not None
+        }
+        free_hit_events = {
+            int(event) for event, chips in FPLAPI._chips_by_event(history or {}).items()
+            if "freehit" in chips
+        }
+        latest_incoming = {}
+        if transfers is not None and not isinstance(transfers, list):
+            raise ValueError("FPL manager transfers response must be a list")
+        for transfer in transfers or []:
+            element = transfer.get("element_in")
+            event = transfer.get("event")
+            cost = transfer.get("element_in_cost")
+            if element is None or event is None or cost is None:
+                continue
+            event = int(event)
+            if event > source_gameweek or event in free_hit_events:
+                continue
+            timestamp = str(transfer.get("time") or "")
+            if element not in latest_incoming or (event, timestamp) > latest_incoming[element][:2]:
+                latest_incoming[element] = (event, timestamp, float(cost) / 10)
         for pick in picks:
             element = pick.get("element")
             purchase_price = pick.get("purchase_price")
@@ -261,11 +296,21 @@ class RecommendationService:
             if selling_price is not None:
                 selling_prices[element] = float(selling_price) / 10
             if purchase_price is None and selling_price is None:
-                missing_prices.append(element)
+                transfer_price = latest_incoming.get(element)
+                if transfer_price is not None:
+                    purchase_prices[element] = transfer_price[2]
+                    continue
+                player = elements_by_id.get(element, {})
+                current_cost = player.get("now_cost")
+                cost_change = player.get("cost_change_start")
+                if current_cost is not None and cost_change is not None:
+                    purchase_prices[element] = (float(current_cost) - float(cost_change)) / 10
+                else:
+                    missing_prices.append(element)
         if missing_prices:
             raise ValueError(
-                f"FPL GW {source_gameweek} picks are missing purchase and selling prices "
-                f"for player IDs: {', '.join(map(str, missing_prices))}"
+                f"FPL could not reconstruct purchase prices for GW {source_gameweek} "
+                f"player IDs: {', '.join(map(str, missing_prices))}"
             )
         return purchase_prices, selling_prices
 

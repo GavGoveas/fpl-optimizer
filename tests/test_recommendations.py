@@ -117,11 +117,30 @@ def test_pick_prices_accept_official_selling_price_without_purchase_price():
     assert selling_prices == {7: 5.1}
 
 
+def test_pick_prices_reconstruct_from_transfers_and_season_start_cost():
+    purchase_prices, selling_prices = RecommendationService._pick_prices(
+        [{"element": 7}, {"element": 8}],
+        source_gameweek=12,
+        elements=[
+            {"id": 7, "now_cost": 55, "cost_change_start": 5},
+            {"id": 8, "now_cost": 42, "cost_change_start": 2},
+        ],
+        transfers=[
+            {"element_in": 7, "element_in_cost": 48, "event": 8, "time": "2026-10-01T10:00:00Z"},
+            {"element_in": 7, "element_in_cost": 52, "event": 12, "time": "2026-11-01T10:00:00Z"},
+        ],
+        history={"chips": [{"event": 12, "name": "freehit"}]},
+    )
+
+    assert purchase_prices == {7: 4.8, 8: 4.0}
+    assert selling_prices == {}
+
+
 def test_pick_prices_fail_when_fpl_omits_both_cost_fields():
     try:
         RecommendationService._pick_prices([{"element": 7}], source_gameweek=12)
     except ValueError as error:
-        assert "purchase and selling prices" in str(error)
+        assert "could not reconstruct purchase prices" in str(error)
     else:
         raise AssertionError("Expected missing pick prices to be reported")
 

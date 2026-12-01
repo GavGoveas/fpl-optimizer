@@ -40,6 +40,14 @@ def test_fpl_client_normalizes_bootstrap_and_manager_endpoints():
     assert client.get_manager_picks(123, 4) == {"elements": [{"id": 1}], "teams": [{"id": 10}], "events": [{"id": 4, "is_current": True}]}
 
 
+def test_fpl_client_fetches_manager_transfer_prices():
+    session = FakeSession([])
+    client = FPLAPI(base_url="https://fpl.test", session=session)
+
+    assert client.get_manager_transfers(123) == []
+    assert session.calls[0][0] == "https://fpl.test/entry/123/transfers/"
+
+
 def test_optional_adapters_use_injected_sessions():
     odds_session = FakeSession([{"home_team": "A", "away_team": "B"}])
     assert OddsAPI(api_key="key", base_url="https://odds.test", session=odds_session).get_market_data() == [{"home_team": "A", "away_team": "B"}]

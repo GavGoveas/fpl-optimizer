@@ -64,6 +64,9 @@ class FPLAPI:
     def get_manager_history(self, manager_id: int):
         return self._get(f"entry/{manager_id}/history/")
 
+    def get_manager_transfers(self, manager_id: int):
+        return self._get(f"entry/{manager_id}/transfers/")
+
     def get_manager(self, manager_id: int):
         return self._get(f"entry/{manager_id}/")
 

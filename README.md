@@ -7,6 +7,8 @@ manager's current or upcoming gameweek and sends it to Telegram.
 
 - Uses the official FPL API for manager picks, current prices, fixtures, player
   history, availability, chip rules, and free-transfer limits.
+- Reconstructs missing pick purchase prices from official transfer records and
+  FPL season-start price changes.
 - If target-gameweek picks are not yet published, uses the latest published
   non-Free-Hit squad and labels the source gameweek in the recommendation.
 - Enriches player statistics with FBRef and Understat when those sources are
