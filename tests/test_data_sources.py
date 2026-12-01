@@ -88,7 +88,7 @@ def test_sportmonks_fetches_current_season_xg_with_cursor_pagination():
             self.calls.append((url, kwargs))
             if url.endswith("/leagues/8"):
                 return FakeResponse({
-                    "data": {"current_season": {"id": 2026}},
+                    "data": {"currentseason": {"id": 2026}},
                 })
             if kwargs["params"].get("cursor") == "cursor-2":
                 return FakeResponse({

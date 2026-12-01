@@ -37,10 +37,14 @@ class SportMonks:
             params={"include": "currentSeason"},
         )
         league_data = league_response.get("data")
-        current_season = (
-            league_data.get("current_season")
-            if isinstance(league_data, dict)
-            else None
+        current_season = next(
+            (
+                league_data.get(key)
+                for key in ("currentseason", "current_season", "currentSeason")
+                if isinstance(league_data, dict)
+                and isinstance(league_data.get(key), dict)
+            ),
+            None,
         )
         season_id = current_season.get("id") if isinstance(current_season, dict) else None
         if season_id is None:
