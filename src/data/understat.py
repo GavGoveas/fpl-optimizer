@@ -1,3 +1,4 @@
+import json
 import math
 import unicodedata
 
@@ -13,8 +14,13 @@ class Understat:
 
     def fetch_season_stats(self, season):
         reader = self.reader_factory(leagues=self.league, seasons=season)
-        player_frame = reader.read_player_season_stats()
-        team_frame = reader.read_team_match_stats()
+        try:
+            player_frame = reader.read_player_season_stats()
+            team_frame = reader.read_team_match_stats()
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                "Understat upstream returned non-JSON data; no Understat statistics were used"
+            ) from error
         players = self._normalize_players(player_frame)
         teams, league_xga_per_match = self._normalize_team_defense(team_frame)
         if not players:

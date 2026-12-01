@@ -18,6 +18,10 @@ manager's current or upcoming gameweek and sends it to Telegram.
   history, with available FBRef/Understat rates and opponent xGA.
 - Evaluates chips independently. Wildcard evaluation is withheld when the
   required multi-gameweek forecasts do not have complete coverage.
+- Selects the available, evaluable chip with the largest positive estimate.
+  Wildcard gains cover `WILDCARD_HORIZON` gameweeks; other chip gains cover the
+  current gameweek. There is no fixed 4-point cutoff, and future chip
+  opportunities are not modeled.
 - Reports provider failures instead of substituting synthetic player data.
 
 ## Setup
@@ -45,6 +49,7 @@ secrets, open the repository's **Actions** tab, select **Friday FPL
 recommendation**, and choose **Run workflow**. The scheduled run is Friday at
 19:00 India Standard Time.
 
-Understat and FBRef availability depends on their upstream services. A source
-error is reported when a provider is unavailable; its data is not treated as
-present or used to claim a complete forecast.
+Understat and FBRef availability depends on their upstream services. FBRef may
+deny automated requests, and Understat may return an unavailable page instead
+of data. These failures are reported; the workflow continues using available
+FPL data and does not treat missing provider data as present.

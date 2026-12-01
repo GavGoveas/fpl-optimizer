@@ -1,5 +1,5 @@
 class ChipsOptimizer:
-    def __init__(self, players=None, bench=None, free_hit_gain=0.0, wildcard_gain=0.0, available=None, minimum_gain=4.0, all_players=None, budget=None, free_hit_squad=None, wildcard_squad=None, free_hit_baseline=None, wildcard_baseline=None):
+    def __init__(self, players=None, bench=None, free_hit_gain=0.0, wildcard_gain=0.0, available=None, minimum_gain=0.0, all_players=None, budget=None, free_hit_squad=None, wildcard_squad=None, free_hit_baseline=None, wildcard_baseline=None):
         self.players = list(players or [])
         self.bench = list(bench or [])
         self.free_hit_gain = float(free_hit_gain)
@@ -54,29 +54,25 @@ class ChipsOptimizer:
             chip for chip, opportunity in opportunities.items()
             if opportunity["available"]
             and opportunity["evaluation_available"]
+            and opportunity["expected_gain"] > 0
             and opportunity["expected_gain"] >= self.minimum_gain
         ]
         best_chip = max(candidates, key=lambda chip: opportunities[chip]["expected_gain"], default=None)
         recommendation = opportunities.get(best_chip)
         if recommendation:
             horizon = recommendation.get("horizon_gameweeks", 1)
-            if horizon > 1:
-                reason = (
-                    f"the projected gain of {recommendation['expected_gain']:.1f} points "
-                    f"over {horizon} gameweeks meets the configured minimum of {self.minimum_gain:.1f}"
-                )
-            else:
-                reason = (
-                    f"the projected gain of {recommendation['expected_gain']:.1f} points "
-                    f"meets the configured minimum of {self.minimum_gain:.1f}"
-                )
-            recommendation["reason"] = reason
+            period = f"over {horizon} gameweeks" if horizon > 1 else "this gameweek"
+            recommendation["reason"] = (
+                f"its estimated gain of {recommendation['expected_gain']:.1f} points {period} "
+                "is the largest positive estimate among currently available, evaluable chips; "
+                "future chip opportunities are not modeled"
+            )
         else:
             unavailable_evaluations = [
                 chip for chip, opportunity in opportunities.items()
                 if opportunity["available"] and not opportunity["evaluation_available"]
             ]
-            reason = f"no available chip meets the configured minimum of {self.minimum_gain:.1f} points"
+            reason = "no currently available, evaluable chip has a positive projected gain"
             if unavailable_evaluations:
                 reason += "; insufficient projection data to evaluate " + ", ".join(unavailable_evaluations)
             recommendation = {

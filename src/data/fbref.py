@@ -25,7 +25,10 @@ class FBRef:
             try:
                 response = self.session.get(self.url, timeout=25)
                 if response.status_code == 403:
-                    raise requests.HTTPError("FBRef access forbidden")
+                    raise requests.HTTPError(
+                        "FBRef upstream denied access with HTTP 403",
+                        response=response,
+                    )
                 response.raise_for_status()
                 self.player_stats = self.parse_stats(response.text)
                 if not self.player_stats:
@@ -33,6 +36,9 @@ class FBRef:
                 return self.player_stats
             except (requests.RequestException, ValueError) as error:
                 last_error = error
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if status is not None and 400 <= status < 500 and status != 429:
+                    raise
                 if retry < 2:
                     time.sleep(1.5 * (retry + 1))
         raise RuntimeError("FBRef player-stat retrieval failed after three attempts") from last_error

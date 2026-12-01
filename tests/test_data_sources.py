@@ -1,6 +1,10 @@
+import json
+
+import pytest
 import requests
 import pandas as pd
 
+from src.data.fbref import FBRef
 from src.data.fpl_api import FPLAPI
 from src.data.news import News
 from src.data.odds_api import OddsAPI
@@ -54,6 +58,30 @@ def test_optional_adapters_use_injected_sessions():
 
     soccer_session = FakeSession({"teams": []})
     assert SoccerData(api_key="key", base_url="https://soccer.test", session=soccer_session).fetch_league_data("pl") == {"teams": []}
+
+
+def test_fbref_does_not_retry_upstream_forbidden_response():
+    class ForbiddenResponse:
+        status_code = 403
+        text = ""
+
+    class ForbiddenSession:
+        headers = {}
+
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kwargs):
+            self.calls += 1
+            return ForbiddenResponse()
+
+    session = ForbiddenSession()
+
+    with pytest.raises(requests.HTTPError, match="HTTP 403") as error:
+        FBRef(session=session).fetch_player_stats()
+
+    assert session.calls == 1
+    assert error.value.response.status_code == 403
 
 
 def test_news_filters_injuries_and_press_conferences():
@@ -178,3 +206,12 @@ def test_understat_normalizes_player_rates_and_team_xga():
     assert result["teams"]["alpha"]["xga_per_match"] == 1
     assert result["teams"]["beta"]["xga_per_match"] == 2.5
     assert result["league_xga_per_match"] == 1.75
+
+
+def test_understat_reports_non_json_upstream_response():
+    class Reader:
+        def read_player_season_stats(self):
+            raise json.JSONDecodeError("invalid upstream response", "", 0)
+
+    with pytest.raises(RuntimeError, match="Understat upstream returned non-JSON data"):
+        Understat(reader_factory=lambda **kwargs: Reader()).fetch_season_stats(2026)

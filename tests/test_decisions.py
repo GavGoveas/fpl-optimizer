@@ -69,6 +69,8 @@ def test_chip_optimizer_ranks_available_chips():
 
     assert result["best_chip"] == "TC"
     assert result["opportunities"]["BB"]["expected_gain"] == 5
+    assert "largest positive estimate" in result["recommendation"]["reason"]
+    assert "future chip opportunities are not modeled" in result["recommendation"]["reason"]
 
 
 def test_bench_boost_uses_full_dynamic_bench_value():
@@ -90,6 +92,16 @@ def test_chip_optimizer_respects_no_available_chips():
     result = ChipsOptimizer([{"name": "Captain", "expected_points": 8}], available=set()).recommend_chip_usage()
 
     assert result["use_chip"] is None
+
+
+def test_chip_optimizer_does_not_recommend_zero_gain():
+    result = ChipsOptimizer(
+        [{"name": "Captain", "expected_points": 0}],
+        available={"TC"},
+    ).recommend_chip_usage()
+
+    assert result["use_chip"] is None
+    assert "positive projected gain" in result["recommendation"]["reason"]
 
 
 def test_chip_optimizer_caps_absurd_wildcard_gain():
@@ -157,6 +169,43 @@ def test_squad_chips_compare_against_the_current_team_not_transfer_plan():
 
     assert opportunities["FH"]["expected_gain"] == 30
     assert opportunities["WC"]["expected_gain"] == 30
+
+
+def test_wildcard_gain_uses_multi_gameweek_baseline_lineup():
+    players = []
+    for position, count, weekly, horizon in (
+        ("GKP", 2, 5, 5),
+        ("DEF", 5, 10, 10),
+        ("MID", 1, 30, 1),
+        ("MID", 1, 1, 30),
+        ("MID", 3, 10, 10),
+        ("FWD", 3, 30, 30),
+    ):
+        for index in range(count):
+            players.append({
+                "id": f"{position}{index}-{len(players)}",
+                "name": f"{position} {index}",
+                "position": position,
+                "team": len(players),
+                "expected_points": weekly,
+                "wildcard_expected_points": horizon,
+                "wildcard_projection_available": True,
+                "wildcard_confidence": 1.0,
+                "expected_points_by_event": {"5": horizon},
+            })
+
+    weekly_lineup, _ = ChipsOptimizer.select_lineup(players)
+    wildcard_lineup, _ = ChipsOptimizer.select_lineup(
+        players, "wildcard_expected_points"
+    )
+    optimizer = ChipsOptimizer(
+        weekly_lineup,
+        available={"WC"},
+        wildcard_baseline=wildcard_lineup,
+        wildcard_squad={"starting_xi": wildcard_lineup},
+    )
+
+    assert optimizer.recommend_chip_usage()["opportunities"]["WC"]["expected_gain"] == 0
 
 
 def test_squad_chips_include_full_legal_squad_and_lineup():

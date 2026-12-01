@@ -307,7 +307,6 @@ def test_recommendation_build_uses_live_team_value_fdr_and_free_transfers(monkey
             manager_id=None,
             gemini_model="test",
             wildcard_horizon=3,
-            chip_minimum_gain=4,
             soccerdata_api_key="",
             odds_api_key="",
         ),
@@ -380,6 +379,39 @@ def test_recommendation_enrichment_calls_understat_for_derived_season(monkeypatc
     assert RecommendationService._understat_season({
         "events": [{"deadline_time": "2026-02-01T12:00:00Z"}],
     }) == 2025
+
+
+def test_fbref_403_is_reported_as_unavailable_without_claiming_source_use(monkeypatch):
+    class BlockedFBRef:
+        @staticmethod
+        def fetch_player_stats():
+            response = SimpleNamespace(status_code=403)
+            raise requests.HTTPError("forbidden", response=response)
+
+    class FakeUnderstat:
+        @staticmethod
+        def fetch_season_stats(season):
+            return {"players": {"Player": {"xG_per90": 0.2}}}
+
+    monkeypatch.setattr(
+        "src.recommendations.settings",
+        SimpleNamespace(soccerdata_api_key="", odds_api_key=""),
+    )
+    service = RecommendationService(
+        news=object(),
+        fbref=BlockedFBRef(),
+        soccerdata=object(),
+        odds=object(),
+        understat=FakeUnderstat(),
+    )
+
+    result = service._fetch_enrichment(gameweek=5, fixtures=[], season=2026)
+
+    assert result["errors"]["FBRef"] == (
+        "HTTPError: HTTP 403; upstream denied access and no FBRef data was used"
+    )
+    assert "FBRef" not in result["available_sources"]
+    assert "Understat" in result["available_sources"]
 
 
 def test_message_labels_the_planned_gameweek():
@@ -607,6 +639,6 @@ def test_validation_accepts_available_bench_boost_players():
 
 
 def test_blank_optional_environment_values_use_defaults(monkeypatch):
-    monkeypatch.setenv("CHIP_MINIMUM_GAIN", "")
+    monkeypatch.setenv("WILDCARD_HORIZON", "")
 
-    assert Settings().chip_minimum_gain == 4
+    assert Settings().wildcard_horizon == 10

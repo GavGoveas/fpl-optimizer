@@ -131,17 +131,19 @@ class RecommendationService:
         transfer_squad = self._apply_transfers(squad, transfer_analysis["transfers"])
         starting, bench = ChipsOptimizer.select_lineup(transfer_squad)
         current_starting, _ = ChipsOptimizer.select_lineup(squad)
+        current_wildcard_starting, _ = ChipsOptimizer.select_lineup(
+            squad, "wildcard_expected_points"
+        )
         available_chips = self._available_chips(bootstrap.get("chips", []), history, gameweek)
         all_players = list(by_id.values())
         chip_optimizer = ChipsOptimizer(
             starting,
             bench,
             available=available_chips,
-            minimum_gain=settings.chip_minimum_gain,
             all_players=all_players,
             budget=budget,
             free_hit_baseline=current_starting,
-            wildcard_baseline=current_starting,
+            wildcard_baseline=current_wildcard_starting,
         )
         free_hit_squad = chip_optimizer.build_chip_squad("expected_points")
         wildcard_squad = chip_optimizer.build_chip_squad("wildcard_expected_points")
@@ -472,7 +474,10 @@ class RecommendationService:
             except Exception as error:
                 if isinstance(error, requests.RequestException):
                     status = getattr(getattr(error, "response", None), "status_code", None)
-                    detail = f"HTTP {status}" if status is not None else type(error).__name__
+                    if name == "FBRef" and status == 403:
+                        detail = "HTTP 403; upstream denied access and no FBRef data was used"
+                    else:
+                        detail = f"HTTP {status}" if status is not None else type(error).__name__
                     values["errors"][name] = f"{type(error).__name__}: {detail}"
                 else:
                     values["errors"][name] = f"{type(error).__name__}: {error}"
