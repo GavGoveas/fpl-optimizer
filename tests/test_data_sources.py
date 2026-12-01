@@ -102,10 +102,7 @@ def test_sportmonks_fetches_current_season_stats_from_team_squads():
                     "data": {"currentseason": {"id": 2026}},
                 })
             if url.endswith("/teams/seasons/2026"):
-                return FakeResponse({
-                    "data": [{"id": 100}, {"id": 101}],
-                    "pagination": {"has_more": False},
-                })
+                return FakeResponse({"data": [{"id": 100}, {"id": 101}]})
             if url.endswith("/squads/seasons/2026/teams/100"):
                 return FakeResponse({"data": squads[100]})
             if url.endswith("/squads/seasons/2026/teams/101"):
@@ -159,6 +156,16 @@ def test_sportmonks_surfaces_upstream_error_message():
 
     with pytest.raises(requests.HTTPError, match="Expected Goals add-on is required"):
         client._get("players")
+
+
+def test_sportmonks_requires_pagination_signal_for_full_team_page():
+    client = SportMonks(
+        api_token="test-token",
+        session=FakeSession({"data": [{"id": team_id} for team_id in range(50)]}),
+    )
+
+    with pytest.raises(ValueError, match="pagination metadata for a full page"):
+        client._season_team_ids(2026)
 
 
 def test_fbref_does_not_retry_upstream_forbidden_response():

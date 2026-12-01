@@ -81,9 +81,21 @@ class SportMonks:
             )
             pagination = response.get("pagination")
             if not isinstance(pagination, dict):
-                raise ValueError("SportMonks team response is missing pagination metadata")
-            if not pagination.get("has_more"):
+                metadata = response.get("meta")
+                pagination = (
+                    metadata.get("pagination")
+                    if isinstance(metadata, dict)
+                    else None
+                )
+            has_more = pagination.get("has_more") if isinstance(pagination, dict) else None
+            if has_more is False or (
+                has_more is None and len(teams) < self.PAGE_SIZE
+            ):
                 return team_ids
+            if has_more is not True:
+                raise ValueError(
+                    "SportMonks team response is missing pagination metadata for a full page"
+                )
         raise RuntimeError(f"SportMonks team pagination exceeded {self.MAX_TEAM_PAGES} pages")
 
     def _team_season_squad(self, season_id, team_id):
